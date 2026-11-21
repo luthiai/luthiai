@@ -2,7 +2,7 @@
 
 use crate::config::{
     AgentId, CoauthorIdentity, ConfigError, ModelId, PromptHash, ResolvedReviewModel,
-    VmArchiveIdentity,
+    ReviewImageIdentity,
 };
 use crate::{Authorization, HeadSha, InputRevision, PrKey, ReviewRequest};
 use serde::{Deserialize, Serialize};
@@ -130,7 +130,7 @@ struct PreparedChoice {
     agent: AgentId,
     prompt_sha256: PromptHash,
     prompt: crate::config::PromptSelection,
-    vm_archive: VmArchiveIdentity,
+    image: ReviewImageIdentity,
 }
 
 impl PreparedChoice {
@@ -140,7 +140,7 @@ impl PreparedChoice {
             agent: choice.agent().id().clone(),
             prompt_sha256: choice.prompt().hash().clone(),
             prompt: choice.prompt_selection().clone(),
-            vm_archive: choice.archive().identity().clone(),
+            image: choice.image().identity(),
         }
     }
 
@@ -149,7 +149,7 @@ impl PreparedChoice {
             && self.prompt == *choice.prompt_selection()
             && self.agent == *choice.agent().id()
             && self.prompt_sha256 == *choice.prompt().hash()
-            && self.vm_archive == *choice.archive().identity()
+            && self.image.matches(choice.image())
     }
 }
 
@@ -282,8 +282,8 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive::VerifiedArchive;
     use crate::config::ReviewConfig;
+    use crate::image::VerifiedImage;
     use crate::{AuthorizationScope, HeadSha, InputRevision, ObservedDiscussion, PrKey, State};
     use std::num::NonZeroU64;
 
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(review_models[1].agent().id().as_str(), "codex");
         assert_eq!(result.readiness(), Readiness::ModelValidationRequired);
 
-        let verified = VerifiedArchive::for_test(review_models[0].archive());
+        let verified = VerifiedImage::for_test(review_models[0].image());
         state
             .validate_model(&result, &head, revision, &review_models[0], &verified)
             .unwrap();
@@ -482,7 +482,7 @@ mod tests {
             &empty,
         )
         .unwrap();
-        let verified = VerifiedArchive::for_test(review_models[0].archive());
+        let verified = VerifiedImage::for_test(review_models[0].image());
         state
             .validate_model(&prepared, &head, revision, &review_models[0], &verified)
             .unwrap();
@@ -658,7 +658,7 @@ mod tests {
             &empty,
         )
         .unwrap();
-        let verified = VerifiedArchive::for_test(repository[0].archive());
+        let verified = VerifiedImage::for_test(repository[0].image());
         assert!(matches!(
             state.validate_model(&prepared, &head, revision, &shared[0], &verified),
             Err(crate::ModelValidationError::ModelNotPrepared(_))

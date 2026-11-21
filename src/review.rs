@@ -212,10 +212,11 @@ pub struct RoundRecord {
     prompt_sha256: PromptHash,
     // Historical name: compiled system/agent guidance, task templates, and output schema.
     format_sha256: PromptHash,
-    archive_sha256: ArchiveHash,
-    // Preserve the state field name used for the original OCI config checksum.
+    #[serde(rename = "archive_sha256")]
+    image_sha256: ArchiveHash,
+    // Preserve the state field name for the VM environment or OCI metadata digest.
     #[serde(rename = "archive_config_sha256")]
-    archive_environment_sha256: ArchiveHash,
+    image_config_sha256: ArchiveHash,
     execution_sha256: PromptHash,
     runner_sha256: PromptHash,
     /// Older rounds predate explicit daemon-owned task scope.
@@ -250,6 +251,7 @@ impl RoundRecord {
     ) -> Self {
         let execution = choice.execution();
         let runner = choice.agent().runner();
+        let image = choice.image().identity();
         Self {
             sandbox: sandbox_name(&id),
             id,
@@ -268,8 +270,8 @@ impl RoundRecord {
             github_provider: execution.github_provider().to_owned(),
             prompt_sha256: choice.prompt().hash().clone(),
             format_sha256: crate::prompt_builder::rules_hash(choice.agent().runner().kind()),
-            archive_sha256: choice.archive().checksum().clone(),
-            archive_environment_sha256: choice.archive().environment_checksum().clone(),
+            image_sha256: image.checksum().clone(),
+            image_config_sha256: image.config_checksum().clone(),
             execution_sha256: execution.hash().clone(),
             runner_sha256: runner.hash().clone(),
             task: None,
@@ -348,11 +350,11 @@ impl RoundRecord {
     pub fn format_hash(&self) -> &PromptHash {
         &self.format_sha256
     }
-    pub fn archive_hash(&self) -> &ArchiveHash {
-        &self.archive_sha256
+    pub fn image_hash(&self) -> &ArchiveHash {
+        &self.image_sha256
     }
-    pub fn archive_environment_hash(&self) -> &ArchiveHash {
-        &self.archive_environment_sha256
+    pub fn image_config_hash(&self) -> &ArchiveHash {
+        &self.image_config_sha256
     }
     pub fn execution_hash(&self) -> &PromptHash {
         &self.execution_sha256
