@@ -1,10 +1,10 @@
-//! Verify and stage a VM rootfs tar for sandbox creation.
+//! Verify local reviewer image files and stage a VM rootfs tar for sandbox creation.
 
 use crate::config::{ArchiveHash, VmArchive};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -37,6 +37,14 @@ pub enum ArchiveError {
         #[source]
         source: std::io::Error,
     },
+    #[error("image configuration exceeds 1 MiB")]
+    ConfigTooLarge,
+    #[error("image configuration contains invalid JSON")]
+    InvalidConfig(#[from] serde_json::Error),
+    #[error("image configuration has an invalid or duplicate Env entry at index {0}")]
+    InvalidEnvironment(usize),
+    #[error("image environment exceeds 64 KiB")]
+    EnvironmentTooLarge,
 }
 
 /// Evidence that the opened VM archive matched its configured checksum.
@@ -48,6 +56,10 @@ pub struct VerifiedArchive<'a> {
 impl VerifiedArchive<'_> {
     pub fn matches(&self, archive: &VmArchive) -> bool {
         self.archive == archive
+    }
+
+    pub(crate) fn environment(&self) -> &BTreeMap<String, String> {
+        self.archive.environment()
     }
 }
 
@@ -64,20 +76,6 @@ impl StagedArchive {
 
     pub fn environment(&self) -> &BTreeMap<String, String> {
         &self.environment
-    }
-}
-
-#[cfg(test)]
-impl StagedArchive {
-    pub(crate) fn for_test(path: PathBuf, environment: BTreeMap<String, String>) -> Self {
-        Self { path, environment }
-    }
-}
-
-#[cfg(test)]
-impl<'a> VerifiedArchive<'a> {
-    pub(crate) fn for_test(archive: &'a VmArchive) -> Self {
-        Self { archive }
     }
 }
 
@@ -123,7 +121,7 @@ pub fn stage_archive(archive: &VmArchive, directory: &Path) -> Result<StagedArch
                 path: parent.clone(),
                 source,
             })?;
-        let mut input = open_regular_archive(archive.path())?;
+        let mut input = open_regular_file(archive.path())?;
         io::copy(&mut input, temporary.as_file_mut())
             .and_then(|_| temporary.as_file_mut().rewind())
             .map_err(|source| ArchiveError::Copy {
@@ -166,16 +164,36 @@ pub fn stage_archive(archive: &VmArchive, directory: &Path) -> Result<StagedArch
 }
 
 fn verify_file(path: &Path, expected: &ArchiveHash) -> Result<(), ArchiveError> {
-    verify_contents(&mut open_regular_archive(path)?, path, expected)
+    verify_contents(&mut open_regular_file(path)?, path, expected)
+}
+
+pub(crate) fn read_verified_metadata(
+    path: &Path,
+    expected: &ArchiveHash,
+) -> Result<Vec<u8>, ArchiveError> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    open_regular_file(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| ArchiveError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(ArchiveError::ConfigTooLarge);
+    }
+    verify_contents(&mut bytes.as_slice(), path, expected)?;
+    Ok(bytes)
 }
 
 fn verify_contents(
-    file: &mut File,
+    reader: &mut impl Read,
     path: &Path,
     expected: &ArchiveHash,
 ) -> Result<(), ArchiveError> {
     let mut digest = Sha256::new();
-    io::copy(file, &mut digest).map_err(|source| ArchiveError::Read {
+    io::copy(reader, &mut digest).map_err(|source| ArchiveError::Read {
         path: path.to_owned(),
         source,
     })?;
@@ -190,7 +208,7 @@ fn verify_contents(
     Ok(())
 }
 
-fn open_regular_archive(path: &Path) -> Result<File, ArchiveError> {
+fn open_regular_file(path: &Path) -> Result<File, ArchiveError> {
     let read_error = |source| ArchiveError::Read {
         path: path.to_owned(),
         source,
