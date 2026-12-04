@@ -1,0 +1,259 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_EDIT_VERSION: '0.13.14'
+
+jobs:
+  prepare:
+    name: Set the release version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: Install cargo-edit
+        run: cargo install cargo-edit --version "$CARGO_EDIT_VERSION" --locked --no-default-features --features set-version
+      - name: Set the binary and skill versions from the tag
+        run: bash .github/scripts/set-version.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: version-files
+          path: |
+            Cargo.toml
+            Cargo.lock
+            skills/luthiai/SKILL.md
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-26.04
+            target: x86_64-unknown-linux-musl
+            binary: luthiai
+          - platform: macos-arm64
+            runner: macos-26
+            target: aarch64-apple-darwin
+            binary: luthiai
+          - platform: windows-amd64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            binary: luthiai.exe
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      BINARY: ${{ matrix.binary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: version-files
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Install the Linux musl compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build the executable
+        run: cargo build --release --locked --target "$TARGET" --bin luthiai
+      - name: Sign the macOS executable
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_CERTIFICATE: ${{ secrets.APPLE_SIGNING_CERTIFICATE }}
+          APPLE_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          : "${APPLE_SIGNING_CERTIFICATE:?Set the APPLE_SIGNING_CERTIFICATE repository secret}"
+          : "${APPLE_SIGNING_CERTIFICATE_PASSWORD:?Set the APPLE_SIGNING_CERTIFICATE_PASSWORD repository secret}"
+
+          umask 077
+          keychain="$RUNNER_TEMP/luthiai-signing.keychain-db"
+          keychain_password=$(openssl rand -hex 32)
+          certificate=$(mktemp "$RUNNER_TEMP/luthiai-signing.XXXXXX")
+          cleanup() {
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            rm -f "$certificate"
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$APPLE_SIGNING_CERTIFICATE" | base64 -D > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_SIGNING_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          identity=$(awk '/"Developer ID Application:/ { print $2; exit }' <<< "$identities")
+          if [[ -z "$identity" ]]; then
+            echo 'The signing certificate must provide a valid Developer ID Application identity' >&2
+            exit 1
+          fi
+          binary="target/$TARGET/release/$BINARY"
+          codesign --force --sign "$identity" --keychain "$keychain" --options runtime --timestamp "$binary"
+          codesign --verify --strict "$binary"
+      - name: Verify the executable version
+        run: |
+          version=$("target/$TARGET/release/$BINARY" --version | tr -d '\r')
+          if [[ "$version" != "luthiai ${GITHUB_REF_NAME#v}" ]]; then
+            echo "Expected executable version ${GITHUB_REF_NAME#v}, got '$version'" >&2
+            exit 1
+          fi
+          mkdir -p release
+      - name: Package the Unix executable
+        if: runner.os != 'Windows'
+        run: |
+          tar -czf "release/luthiai-$GITHUB_REF_NAME-$PLATFORM.tar.gz" \
+            LICENSE -C "target/$TARGET/release" "$BINARY"
+      - name: Package the Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = "target/$env:TARGET/release/$env:BINARY"
+          $archive = "release/luthiai-$($env:GITHUB_REF_NAME)-$($env:PLATFORM).zip"
+          Compress-Archive -LiteralPath $binary, 'LICENSE' -DestinationPath $archive
+      - name: Verify and package the agent skill
+        if: runner.os == 'Linux'
+        run: |
+          version=$(sed -nE '/^metadata:$/,/^---$/s/^  version: "([^"]+)"$/\1/p' skills/luthiai/SKILL.md)
+          if [[ "$version" != "${GITHUB_REF_NAME#v}" ]]; then
+            echo "Expected skill version ${GITHUB_REF_NAME#v}, got '$version'" >&2
+            exit 1
+          fi
+          tar -czf "release/luthiai-$GITHUB_REF_NAME-agent-skill.tar.gz" skills/luthiai
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.platform }}
+          path: release/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release/
+      - name: Publish the GitHub release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(
+            "luthiai-$GITHUB_REF_NAME-linux-amd64.tar.gz"
+            "luthiai-$GITHUB_REF_NAME-macos-arm64.tar.gz"
+            "luthiai-$GITHUB_REF_NAME-windows-amd64.zip"
+            "luthiai-$GITHUB_REF_NAME-agent-skill.tar.gz"
+          )
+          sha256sum "${assets[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+
+  bump-next-version:
+    name: Bump the next development version
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    concurrency:
+      group: ${{ github.workflow }}-next-version
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEFAULT_BRANCH }}
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: Install cargo-edit
+        run: cargo install cargo-edit --version "$CARGO_EDIT_VERSION" --locked --no-default-features --features set-version
+      - name: Open or resume the version bump pull request
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+        run: |
+          IFS=. read -r major minor _ <<< "${GITHUB_REF_NAME#v}"
+          next_core="$major.$((10#$minor + 1)).0"
+          version="$next_core-next"
+          current=$(cargo metadata --format-version 1 --no-deps --locked | jq -er '.packages[] | select(.name == "luthiai").version')
+          if printf '%s\n' "$next_core" "${current%%[-+]*}" | sort --version-sort --check=quiet; then
+            echo "The default branch is already at $current"
+            exit 0
+          fi
+          : "${GH_TOKEN:?Set the RELEASE_BOT_TOKEN repository secret to open version bump pull requests}"
+
+          branch="bump-next-$version"
+          title="chore: bump version to $version"
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
+            --state all --json isCrossRepository,state,url --jq 'map(select(.isCrossRepository == false)) | first // empty')
+          if [[ -z "$pr" ]]; then
+            branch_ref=$(git ls-remote --heads origin "refs/heads/$branch")
+            if [[ -z "$branch_ref" ]]; then
+              bash .github/scripts/set-version.sh "$version"
+              cargo metadata --format-version 1 --locked >/dev/null
+              git switch -c "$branch"
+              git config user.name 'github-actions[bot]'
+              git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+              git add Cargo.toml Cargo.lock skills/luthiai/SKILL.md
+              git commit --signoff -m "$title" \
+                -m "Advance the Rust package and agent skill after release $GITHUB_REF_NAME." \
+                -m 'Validated the updated manifest and lockfile with cargo metadata --locked.'
+              git push origin "$branch"
+            fi
+            pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
+              --title "$title" --body "Advance the Rust package and agent skill to $version after release $GITHUB_REF_NAME.")
+          elif [[ $(jq -r '.state' <<< "$pr") == OPEN ]]; then
+            pr_url=$(jq -r '.url' <<< "$pr")
+          else
+            echo "The version bump pull request for $version has already been closed"
+            exit 0
+          fi
+
+          echo "Version bump pull request: $pr_url"
+          auto_merge=$(gh api "repos/$GITHUB_REPOSITORY" --jq .allow_auto_merge)
+          if [[ "$auto_merge" == true ]]; then
+            gh pr merge "$pr_url" --auto --rebase
+          else
+            echo '::warning::Enable repository auto-merge to merge future version bumps automatically'
+          fi

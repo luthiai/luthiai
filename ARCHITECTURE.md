@@ -542,16 +542,40 @@ Distribute the complete `skills/luthiai/` folder alongside compiled binaries fro
 Keep its `metadata.version` aligned with the package version in `Cargo.toml`
 and check the reference against CLI help when commands change.
 The binary does not install the skill into an agent's configuration.
-The repository currently has no automated binary or skill release workflow.
+The release workflow packages the skill with its `skills/luthiai/` path intact
+so the README installation command works from an extracted archive or a source checkout.
 
-A standalone skill archive can be prepared from the repository root:
+## Releases
+
+Pushing a `vMAJOR.MINOR.PATCH` tag starts the release workflow.
+For example, to release version `0.1.0` from the current commit:
 
 ```sh
-tar -czf /tmp/luthiai-skill.tar.gz skills/luthiai
+git tag -a v0.1.0 -m 'LuthiAI 0.1.0'
+git push origin v0.1.0
 ```
 
-The archive preserves `skills/luthiai/` so the README installation command works for both source and skill archives.
-Include only the skill folder, never operator configuration, state, credentials, or private round files.
+The tag sets the versions in `Cargo.toml`, `Cargo.lock`, and `skills/luthiai/SKILL.md`
+in the release workspaces.
+All three native builds use stable Rust and the same updated lockfile with `--locked`.
+Linux x86-64 uses static musl linking to avoid a glibc version requirement.
+Linux and macOS binaries ship as `.tar.gz` archives, and Windows as a `.zip` archive.
+Each contains the executable and `LICENSE`.
+After all three executables run and report the tagged version and the skill version matches,
+the workflow publishes the archives, the `-agent-skill.tar.gz` archive,
+and `SHA256SUMS` in one GitHub release.
+
+The macOS job signs and verifies the executable before packaging it.
+Set `APPLE_SIGNING_CERTIFICATE` to a base64-encoded Developer ID Application `.p12`
+containing the certificate and private key, and set `APPLE_SIGNING_CERTIFICATE_PASSWORD`
+to its export password in the repository's Actions secrets.
+
+After publishing, the workflow opens a PR to bump all three version files to the next minor
+development version, such as `0.2.0-next` after `v0.1.0`.
+Set the `RELEASE_BOT_TOKEN` Actions secret to a bot token with repository metadata read access
+and pull request write access so its PR runs the normal CI checks.
+Enable **Allow auto-merge** and **Allow rebase merging** in the repository settings
+to queue the PR for automatic rebase merge. The bot also needs contents write access to merge it.
 
 ## Development
 

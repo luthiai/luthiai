@@ -22,9 +22,11 @@ the lead can also reject it.
 
 ## Install and run LuthiAI
 
-Place the compiled `luthiai` binary (`luthiai.exe` on Windows)
-in a directory on your `PATH`.
-Check its version:
+Download the archive for Linux x86-64, macOS Apple silicon, or Windows x86-64
+from [GitHub Releases](https://github.com/luthiai/luthiai/releases).
+The release's `SHA256SUMS` lists the SHA-256 checksum of each archive.
+Extract `luthiai` (`luthiai.exe` on Windows) into a directory on your `PATH`
+and check its version:
 
 ```sh
 luthiai --version
@@ -32,8 +34,9 @@ luthiai --version
 
 ### Install the agent skill
 
-Obtain the complete [`skills/luthiai/` folder](skills/luthiai/SKILL.md)
-from the repository revision used to build your binary.
+Download and extract the `-agent-skill.tar.gz` archive from the same release as your binary.
+If you built LuthiAI from source, use the complete [`skills/luthiai/` folder](skills/luthiai/SKILL.md)
+from the revision you built.
 It includes the setup guide, CLI reference, and agent metadata;
 use the skill version matching `luthiai --version`.
 No LuthiAI source build is needed to use the skill.
@@ -49,9 +52,6 @@ cp -R skills/luthiai/. "$luthiai_skill_dir/"
 The skill is available on your next Codex turn; ask Codex to use `$luthiai`.
 
 Other agents can install the same folder in their supported skills directory.
-
-Standalone skill archives use this same `skills/luthiai/` layout;
-release publishing is currently manual.
 
 ### Setup
 
