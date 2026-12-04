@@ -171,6 +171,8 @@ If the proposed approach is an anti-pattern, explain why and offer an idiomatic 
   report `podman` as unsupported or unknown names as invalid before creating a sandbox.
   For Kubernetes, upload only private round inputs, preserve Git metadata and ignored files,
   and remove input write permissions without treating file modes as an isolation boundary.
+  Keep Kubernetes uploads from dereferencing symlinks.
+  Recheck this behavior when changing the upload path or pinned OpenShell version.
   Capture the final response locally; never copy remote changes back to input files
   or unpack a reviewer-controlled output directory on the host.
   Manage review sandboxes, not the gateway, its providers, or their credentials and rotation.
