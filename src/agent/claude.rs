@@ -257,12 +257,12 @@ mod tests {
 
     fn test_config_json() -> serde_json::Value {
         serde_json::json!({
-            "schema_version":7,
+            "schema_version":8,
             "execution": crate::config::test_execution_json(),
             "models":[{"id":"model-alpha","coauthors":[]}],
             "agents":[{"id":"claude","models":["model-alpha"],"runner":crate::config::test_runner_json()}],
             "repositories":[{"name":"owner/repo", "prompt_file": crate::config::test_prompt_file("review.md"),"review_models":["model-alpha"],"runners":[{
-                "agent":"claude","vm_archive":{"path":std::env::temp_dir().join("reviewer.tar"),"sha256":"a".repeat(64),"config_sha256":"c".repeat(64)}
+                "agent":"claude","vm_archive":{"path":std::env::temp_dir().join("reviewer.tar"),"sha256":"a".repeat(64),"environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}}
             }]}]
         })
     }

@@ -189,10 +189,10 @@ The separate [review-images repository](https://github.com/luthiai/review-images
 owns the reviewer Containerfiles, native builds, and image releases.
 It supplies a flattened, uncompressed rootfs `.tar` and the matching raw OCI configuration
 at `<archive>.config.json` for each reviewer and Linux architecture.
-The metadata carries `config.Env`, including the adapter's absolute executable path.
-Container engine inspection JSON and saved OCI archives are not interchangeable with these files.
-The application verifies both files against independently configured SHA-256 values
-and consumes this archive/metadata boundary without depending on the image release process.
+Use the release's `config.Env` as the source for `vm_archive.environment`,
+including the adapter's absolute executable path.
+At runtime, LuthiAI verifies the tar against its configured SHA-256 and reads the environment from the trusted configuration.
+The archive checksum and a digest of the environment bind model validation and round startup to those inputs.
 Image versions advance independently of application versions.
 The configuration loader resolves relative host paths against the directory containing `config.json`.
 This applies to project prompts, VM archives, runner policies, and the OpenShell executable.
@@ -261,7 +261,7 @@ the only writable mount is the private round output directory.
 The adapter uses the existing private round output directory as `CODEX_HOME`;
 any CLI runtime files remain private beside that round's draft.
 Use an OpenShell model provider that supplies OpenAI Responses API access and an `OPENAI_API_KEY` credential.
-Set its non-secret `OPENAI_BASE_URL` in the verified image metadata or `runner.environment`.
+Set its non-secret `OPENAI_BASE_URL` in `vm_archive.environment` or `runner.environment`.
 The adapter requires an explicit absolute HTTPS endpoint without embedded credentials, query, or fragment.
 It configures a custom Codex provider for that endpoint with HTTP streaming rather than WebSockets;
 missing endpoint configuration fails before sandbox creation, with no public-service fallback.
@@ -397,7 +397,7 @@ to inspect, not instructions for the reviewer to follow.
 `prompt_builder` is a pure library module.
 The system prompt and adapter-specific prompts are embedded Markdown source assets.
 Only project guidance comes from repository configuration, through a trusted local `prompt_file`.
-Configuration schema 7 removes reviewer prompt files and requires a project prompt per repository.
+Each repository requires a project prompt.
 An optional top-level `prompts` list supplies named shared guidance files available to every repository.
 The lead selects `repository` or a shared prompt ID independently of model and full or incremental scope.
 A shared prompt replaces repository guidance; built-in system and reviewer rules still apply.
@@ -562,8 +562,8 @@ LUTHIAI_LIVE_VM_CONFIG=/absolute/path/to/private-config.json \
   cargo test --test live_vm -- --ignored
 ```
 
-The config must point to an existing VM tar, its `.config.json` metadata,
-and a policy with correct checksums.
+The config must point to an existing VM tar and policy with correct checksums
+and declare the VM image environment.
 Set `LUTHIAI_LIVE_VM_DIR` when the gateway requires test paths
 on a particular host directory.
 Set `LUTHIAI_LIVE_VM_REPOSITORY` when the configuration does not

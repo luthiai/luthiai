@@ -979,14 +979,14 @@ mod tests {
         let state_file = dir.path().join("state.json");
         let config_file = dir.path().join("config.json");
         let config = serde_json::to_vec(&serde_json::json!({
-            "schema_version":7,
+            "schema_version":8,
             "execution":{"openshell":dir.path().join("missing-openshell"), "gateway":"gateway", "workspace":"default", "driver":"vm", "github_provider":"github-ro"},
             "models":[{"id":"model-alpha", "coauthors":[]}],
             "agents":[{"id":"claude", "models":["model-alpha"], "runner":{
                 "kind":"claude", "model_provider":"model-provider", "policy":dir.path().join("policy.yaml"), "policy_sha256":"b".repeat(64), "hold_command":["/bin/sleep","3600"]
             }}],
             "repositories":[{"name":"owner/repo", "prompt_file":"review.md", "review_models":["model-alpha"], "runners":[{
-                "agent":"claude", "vm_archive":{"path":dir.path().join("reviewer.tar"),"sha256":"a".repeat(64),"config_sha256":"b".repeat(64)}
+                "agent":"claude", "vm_archive":{"path":dir.path().join("reviewer.tar"),"sha256":"a".repeat(64),"environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}}
             }]}],
         })).unwrap();
         fs::write(dir.path().join("review.md"), "Original prompt.\n").unwrap();
@@ -1022,7 +1022,7 @@ mod tests {
             "revision",
             "authorization",
             "model_validation",
-            "configuration",
+            "archive_environment",
             "prompt_file",
             "selected_model",
             "selected_prompt",
@@ -1049,7 +1049,12 @@ mod tests {
                 "model_validation" => {
                     saved["requests"][0]["model_validation"] = serde_json::Value::Null
                 }
-                "configuration" => current_config.push(b'\n'),
+                "archive_environment" => {
+                    let mut changed: serde_json::Value = serde_json::from_slice(&config).unwrap();
+                    changed["repositories"][0]["runners"][0]["vm_archive"]["environment"]["PATH"] =
+                        "/usr/bin".into();
+                    current_config = serde_json::to_vec(&changed).unwrap();
+                }
                 "prompt_file" => {
                     fs::write(dir.path().join("review.md"), "Changed prompt.\n").unwrap();
                 }
@@ -1099,7 +1104,7 @@ mod tests {
                     error,
                     InspectionError::State(StateError::RequestNotFound(_))
                 )),
-                "configuration" | "prompt_file" | "authorization" => {
+                "archive_environment" | "prompt_file" | "authorization" => {
                     assert!(matches!(error, InspectionError::RulesChanged))
                 }
                 "model_validation" | "selected_model" | "selected_prompt" | "saved_prompt" => {
@@ -1159,7 +1164,7 @@ mod tests {
         let config_path = dir.path().join("config.json");
         let id = RoundId::new("r-test").unwrap();
         let config = serde_json::json!({
-            "schema_version": 7,
+            "schema_version": 8,
             "execution": {
                 "openshell": dir.path().join("openshell"),
                 "gateway": "test-gateway",
@@ -1268,7 +1273,7 @@ mod tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let config = ReviewConfig::from_json(
             &serde_json::to_vec(&serde_json::json!({
-                "schema_version": 7,
+                "schema_version": 8,
                 "execution": {
                     "openshell": executable,
                     "gateway": "test-gateway",

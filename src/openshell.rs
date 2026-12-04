@@ -651,13 +651,19 @@ mod tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let policy = dir.path().join("policy.yaml");
         fs::write(&policy, b"policy: test\n").unwrap();
+        let archive = dir.path().join("reviewer.tar");
+        fs::write(&archive, b"synthetic archive").unwrap();
         let mut raw = serde_json::json!({
-            "schema_version":7,
+            "schema_version":8,
             "execution": crate::config::test_execution_json(),
             "models":[{"id":"model-alpha","coauthors":[]}],
             "agents":[{"id":"claude","models":["model-alpha"],"runner":crate::config::test_runner_json()}],
             "repositories":[{"name":"owner/repo", "prompt_file": crate::config::test_prompt_file("review.md"),"review_models":["model-alpha"],"runners":[{
-                "agent":"claude","vm_archive":{"path":"/tmp/reviewer.tar","sha256":"a".repeat(64),"config_sha256":"c".repeat(64)}
+                "agent":"claude","vm_archive":{
+                    "path": archive,
+                    "sha256": format!("{:x}", Sha256::digest(b"synthetic archive")),
+                    "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude","PATH":"/usr/local/bin:/usr/bin"}
+                }
             }]}]
         });
         raw["execution"]["openshell"] = executable.to_str().unwrap().into();
@@ -674,6 +680,9 @@ mod tests {
         shell.preflight_runner(config.agents()[0].runner()).unwrap();
         let key = PrKey::new("owner/repo", 42).unwrap();
         let choice = config.review_models_for(&key).unwrap();
+        let image =
+            crate::archive::stage_archive(choice[0].archive(), &dir.path().join("archives"))
+                .unwrap();
         let record = RoundRecord::new(
             RoundId::new("r-VgdQi9").unwrap(),
             key,
@@ -697,16 +706,7 @@ mod tests {
             .create_args(
                 &record,
                 choice[0].agent().runner(),
-                &StagedArchive::for_test(
-                    PathBuf::from("/tmp/archive.tar"),
-                    std::collections::BTreeMap::from([
-                        ("PATH".into(), "/usr/local/bin:/usr/bin".into()),
-                        (
-                            "CLAUDE_CODE_EXECUTABLE".into(),
-                            "/usr/local/bin/claude".into(),
-                        ),
-                    ]),
-                ),
+                &image,
                 &policy,
                 &SandboxMounts::new(
                     Path::new("/tmp/src"),
@@ -783,10 +783,7 @@ mod tests {
             shell.create(
                 &oversized,
                 choice[0].agent().runner(),
-                &StagedArchive::for_test(
-                    PathBuf::from("/tmp/archive.tar"),
-                    std::collections::BTreeMap::new(),
-                ),
+                &image,
                 &policy,
                 &SandboxMounts::new(
                     Path::new("/tmp/src"),
@@ -809,10 +806,7 @@ mod tests {
             OpenShell::new(conflicting.execution()).create_args(
                 &record,
                 conflicting_choice[0].agent().runner(),
-                &StagedArchive::for_test(
-                    PathBuf::from("/tmp/archive.tar"),
-                    std::collections::BTreeMap::from([("PATH".into(), "/usr/bin".into())]),
-                ),
+                &image,
                 &policy,
                 &SandboxMounts::new(
                     Path::new("/tmp/src"),

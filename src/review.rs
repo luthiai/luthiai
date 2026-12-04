@@ -213,7 +213,9 @@ pub struct RoundRecord {
     // Historical name: compiled system/agent guidance, task templates, and output schema.
     format_sha256: PromptHash,
     archive_sha256: ArchiveHash,
-    archive_config_sha256: ArchiveHash,
+    // Preserve the state field name used for the original OCI config checksum.
+    #[serde(rename = "archive_config_sha256")]
+    archive_environment_sha256: ArchiveHash,
     execution_sha256: PromptHash,
     runner_sha256: PromptHash,
     /// Older rounds predate explicit daemon-owned task scope.
@@ -267,7 +269,7 @@ impl RoundRecord {
             prompt_sha256: choice.prompt().hash().clone(),
             format_sha256: crate::prompt_builder::rules_hash(choice.agent().runner().kind()),
             archive_sha256: choice.archive().checksum().clone(),
-            archive_config_sha256: choice.archive().config_checksum().clone(),
+            archive_environment_sha256: choice.archive().environment_checksum().clone(),
             execution_sha256: execution.hash().clone(),
             runner_sha256: runner.hash().clone(),
             task: None,
@@ -349,8 +351,8 @@ impl RoundRecord {
     pub fn archive_hash(&self) -> &ArchiveHash {
         &self.archive_sha256
     }
-    pub fn archive_config_hash(&self) -> &ArchiveHash {
-        &self.archive_config_sha256
+    pub fn archive_environment_hash(&self) -> &ArchiveHash {
+        &self.archive_environment_sha256
     }
     pub fn execution_hash(&self) -> &PromptHash {
         &self.execution_sha256

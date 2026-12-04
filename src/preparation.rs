@@ -1,7 +1,8 @@
 //! Pure readiness and model-proposal decisions for a review round.
 
 use crate::config::{
-    AgentId, CoauthorIdentity, ConfigError, ModelId, PromptHash, ResolvedReviewModel, VmArchive,
+    AgentId, CoauthorIdentity, ConfigError, ModelId, PromptHash, ResolvedReviewModel,
+    VmArchiveIdentity,
 };
 use crate::{Authorization, HeadSha, InputRevision, PrKey, ReviewRequest};
 use serde::{Deserialize, Serialize};
@@ -129,7 +130,7 @@ struct PreparedChoice {
     agent: AgentId,
     prompt_sha256: PromptHash,
     prompt: crate::config::PromptSelection,
-    vm_archive: VmArchive,
+    vm_archive: VmArchiveIdentity,
 }
 
 impl PreparedChoice {
@@ -139,7 +140,7 @@ impl PreparedChoice {
             agent: choice.agent().id().clone(),
             prompt_sha256: choice.prompt().hash().clone(),
             prompt: choice.prompt_selection().clone(),
-            vm_archive: choice.archive().clone(),
+            vm_archive: choice.archive().identity().clone(),
         }
     }
 
@@ -148,7 +149,7 @@ impl PreparedChoice {
             && self.prompt == *choice.prompt_selection()
             && self.agent == *choice.agent().id()
             && self.prompt_sha256 == *choice.prompt().hash()
-            && self.vm_archive == *choice.archive()
+            && self.vm_archive == *choice.archive().identity()
     }
 }
 
@@ -291,7 +292,7 @@ mod tests {
     fn config_json() -> serde_json::Value {
         let archive = |name: &str| std::env::temp_dir().join(name).to_str().unwrap().to_owned();
         serde_json::json!({
-            "schema_version": 7,
+            "schema_version": 8,
             "execution": crate::config::test_execution_json(),
             "models": [
                 {"id":"model-alpha", "coauthors":[{"name":"Model Alpha", "email":"model@example.com"}]},
@@ -305,8 +306,8 @@ mod tests {
                 "name":"owner/repo", "prompt_file": crate::config::test_prompt_file("review.md"),
                 "review_models":["model-alpha", "model-beta"],
                 "runners":[
-                    {"agent":"codex", "vm_archive":{"path":archive("codex.tar"), "sha256":"b".repeat(64), "config_sha256":"c".repeat(64)}},
-                    {"agent":"claude", "vm_archive":{"path":archive("claude.tar"), "sha256":"a".repeat(64), "config_sha256":"d".repeat(64)}}
+                    {"agent":"codex", "vm_archive":{"path":archive("codex.tar"), "sha256":"b".repeat(64), "environment":{"CODEX_PATH":"/usr/local/bin/codex"}}},
+                    {"agent":"claude", "vm_archive":{"path":archive("claude.tar"), "sha256":"a".repeat(64), "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}}}
                 ]
             }]
         })
