@@ -86,6 +86,8 @@ impl SandboxBackend for KubernetesBackend {
             // Upload `.` from each directory so the CLI does not add a basename.
             // Preserve .git and ignored input files; only these private inputs
             // are sent, never the enclosing state or configuration directories.
+            // The pinned OpenShell upload archives symlink entries without
+            // dereferencing them. The live Kubernetes test checks an outside link.
             command.current_dir(source).args([
                 "sandbox",
                 "upload",

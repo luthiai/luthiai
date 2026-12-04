@@ -80,6 +80,12 @@ fn live_sandbox(prefix: &str, driver: luthiai::config::Driver) {
     fs::write(checkout.join(".git/synthetic"), b"git metadata\n").unwrap();
     fs::write(checkout.join(".gitignore"), b"ignored-input.txt\n").unwrap();
     fs::write(checkout.join("ignored-input.txt"), b"review this too\n").unwrap();
+    let canary_link = "outside-checkout-link";
+    if driver == luthiai::config::Driver::Kubernetes {
+        let canary = root.path().join("outside-checkout-canary");
+        fs::write(&canary, b"synthetic host-only canary\n").unwrap();
+        std::os::unix::fs::symlink(canary, checkout.join(canary_link)).unwrap();
+    }
     fs::write(
         instructions.join("system-prompt.txt"),
         b"Follow the user prompt exactly and return the required JSON object.\n",
@@ -140,6 +146,26 @@ fn live_sandbox(prefix: &str, driver: luthiai::config::Driver) {
             &SandboxMounts::new(&checkout, &instructions, &output),
         )
         .unwrap();
+    if driver == luthiai::config::Driver::Kubernetes {
+        let link = format!("{}/{canary_link}", sandbox_layout::CHECKOUT_TARGET);
+        let result = shell
+            .exec_command(
+                &round,
+                &[
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    r#"test -L "$1" && test ! -r "$1""#.into(),
+                    "upload-symlink-check".into(),
+                    link.into(),
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "uploaded symlink must remain a link with no readable host target"
+        );
+    }
     let image_environment = shell
         .exec_command(
             &round,

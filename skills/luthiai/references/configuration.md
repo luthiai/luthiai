@@ -525,6 +525,8 @@ Keep network enforcement and provider restrictions enabled.
 
 Before dispatch, LuthiAI uploads only the round's checkout, trusted instructions, and initial output directory.
 It disables Git-ignore filtering so `.git` and ignored review inputs remain available.
+OpenShell 0.1.7 preserves symbolic links in the upload archive.
+Their targets resolve in the sandbox, and host files outside the uploaded directories stay on the operator's machine.
 It removes write permissions from the uploaded checkout and instructions.
 These file modes prevent accidental writes, but the sandbox user owns the copies and can change their modes.
 On gateways that grant the whole working directory write access,
