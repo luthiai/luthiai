@@ -19,7 +19,7 @@ fn local_vm_mounts_draft_retrieval_and_cleanup() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let config_path = std::env::var("LUTHIAI_LIVE_VM_CONFIG")
-        .expect("set LUTHIAI_LIVE_VM_CONFIG to a private schema 7 config");
+        .expect("set LUTHIAI_LIVE_VM_CONFIG to a private schema 8 config");
     let config = ReviewConfig::from_json(
         &fs::read(&config_path).unwrap(),
         std::path::Path::new(&config_path),

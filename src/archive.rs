@@ -1,11 +1,10 @@
-//! Verify and stage a VM rootfs tar together with its separate OCI configuration.
+//! Verify and stage a VM rootfs tar for sandbox creation.
 
-use crate::config::{ArchiveHash, VmArchive, valid_environment_entry};
-use serde::Deserialize;
+use crate::config::{ArchiveHash, VmArchive};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -25,46 +24,34 @@ pub enum ArchiveError {
         expected: ArchiveHash,
         actual: String,
     },
+    #[error("copying VM archive {} to {}: {source}", archive.display(), destination.display())]
+    Copy {
+        archive: PathBuf,
+        destination: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("storing verified VM image at {path}: {source}")]
     Store {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("VM image configuration exceeds 1 MiB")]
-    ConfigTooLarge,
-    #[error("VM image configuration JSON is invalid: {0}")]
-    InvalidConfig(#[from] serde_json::Error),
-    #[error("VM image configuration has an invalid or duplicate Env entry at index {0}")]
-    InvalidEnvironment(usize),
-    #[error("VM image environment exceeds 64 KiB")]
-    EnvironmentTooLarge,
 }
 
-const CONFIG_LIMIT: u64 = 1024 * 1024;
-
-/// Evidence that both opened VM image files matched their configured checksums.
+/// Evidence that the opened VM archive matched its configured checksum.
 #[must_use = "pass this evidence to model validation"]
 pub struct VerifiedArchive<'a> {
     archive: &'a VmArchive,
-    actual_sha256: String,
-    actual_config_sha256: String,
-    environment: BTreeMap<String, String>,
 }
 
 impl VerifiedArchive<'_> {
     pub fn matches(&self, archive: &VmArchive) -> bool {
         self.archive == archive
-            && self.actual_sha256 == archive.checksum().as_str()
-            && self.actual_config_sha256 == archive.config_checksum().as_str()
-    }
-
-    pub fn environment(&self) -> &BTreeMap<String, String> {
-        &self.environment
     }
 }
 
-/// Private verified files used to create a sandbox and supply its image environment.
+/// Private verified archive and its configured environment for sandbox creation.
 pub struct StagedArchive {
     path: PathBuf,
     environment: BTreeMap<String, String>,
@@ -90,33 +77,17 @@ impl StagedArchive {
 #[cfg(test)]
 impl<'a> VerifiedArchive<'a> {
     pub(crate) fn for_test(archive: &'a VmArchive) -> Self {
-        Self {
-            archive,
-            actual_sha256: archive.checksum().as_str().to_owned(),
-            actual_config_sha256: archive.config_checksum().as_str().to_owned(),
-            environment: BTreeMap::new(),
-        }
+        Self { archive }
     }
 }
 
 /// Verify the opened file; execution must verify its own private copy again.
 pub fn verify_archive(archive: &VmArchive) -> Result<VerifiedArchive<'_>, ArchiveError> {
-    let (actual, _) = verify_file(archive.path(), archive.checksum(), None)?;
-    let (actual_config, config_bytes) = verify_file(
-        archive.config_path().as_path(),
-        archive.config_checksum(),
-        Some(CONFIG_LIMIT),
-    )?;
-    let environment = parse_environment(&config_bytes)?;
-    Ok(VerifiedArchive {
-        archive,
-        actual_sha256: actual,
-        actual_config_sha256: actual_config,
-        environment,
-    })
+    verify_file(archive.path(), archive.checksum())?;
+    Ok(VerifiedArchive { archive })
 }
 
-/// Copy both verified image inputs to private, pair-addressed storage.
+/// Stage and verify a private copy keyed by its content checksum.
 pub fn stage_archive(archive: &VmArchive, directory: &Path) -> Result<StagedArchive, ArchiveError> {
     fs::create_dir_all(directory).map_err(|source| ArchiveError::Store {
         path: directory.to_owned(),
@@ -143,254 +114,99 @@ pub fn stage_archive(archive: &VmArchive, directory: &Path) -> Result<StagedArch
         path: directory.to_owned(),
         source,
     })?;
-    let pair = parent.join(format!(
-        "{}-{}",
-        archive.checksum(),
-        archive.config_checksum()
-    ));
-    if !pair.exists() {
-        let temporary = tempfile::Builder::new()
+    let path = parent.join(format!("{}.tar", archive.checksum()));
+    if !path.exists() {
+        let mut temporary = tempfile::Builder::new()
             .prefix(".vm-image-")
-            .tempdir_in(&parent)
+            .tempfile_in(&parent)
             .map_err(|source| ArchiveError::Store {
                 path: parent.clone(),
                 source,
             })?;
-        copy_verified(
-            archive.path(),
-            &temporary.path().join("rootfs.tar"),
-            archive.checksum(),
-            None,
-        )?;
-        copy_verified(
-            &archive.config_path(),
-            &temporary.path().join("rootfs.tar.config.json"),
-            archive.config_checksum(),
-            Some(CONFIG_LIMIT),
-        )?;
-        let provisional = VmArchive::new(
-            temporary.path().join("rootfs.tar"),
-            archive.checksum().clone(),
-            archive.config_checksum().clone(),
-        )
-        .map_err(|_| ArchiveError::NotRegular(temporary.path().to_owned()))?;
-        let _ = verify_archive(&provisional)?;
-        match fs::rename(temporary.path(), &pair) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(source) => {
-                return Err(ArchiveError::Store { path: pair, source });
+        let mut input = open_regular_archive(archive.path())?;
+        io::copy(&mut input, temporary.as_file_mut())
+            .and_then(|_| temporary.as_file_mut().rewind())
+            .map_err(|source| ArchiveError::Copy {
+                archive: archive.path().to_owned(),
+                destination: temporary.path().to_owned(),
+                source,
+            })?;
+        verify_contents(temporary.as_file_mut(), archive.path(), archive.checksum())?;
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|source| ArchiveError::Store {
+                path: temporary.path().to_owned(),
+                source,
+            })?;
+        match temporary.persist_noclobber(&path) {
+            Ok(_) => {
+                #[cfg(unix)]
+                File::open(&parent)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|source| ArchiveError::Store {
+                        path: parent.clone(),
+                        source,
+                    })?;
+            }
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(ArchiveError::Store {
+                    path: path.clone(),
+                    source: error.error,
+                });
             }
         }
-        #[cfg(unix)]
-        File::open(&parent)
-            .and_then(|file| file.sync_all())
-            .map_err(|source| ArchiveError::Store {
-                path: parent.clone(),
-                source,
-            })?;
     }
-    let pair_metadata = fs::symlink_metadata(&pair).map_err(|source| ArchiveError::Read {
-        path: pair.clone(),
-        source,
-    })?;
-    if !pair_metadata.file_type().is_dir() {
-        return Err(ArchiveError::NotRegular(pair));
-    }
-    let saved = VmArchive::new(
-        pair.join("rootfs.tar"),
-        archive.checksum().clone(),
-        archive.config_checksum().clone(),
-    )
-    .map_err(|_| ArchiveError::NotRegular(pair.clone()))?;
-    let verified = verify_archive(&saved)?;
+    verify_file(&path, archive.checksum())?;
     Ok(StagedArchive {
-        path: saved.path().to_owned(),
-        environment: verified.environment().clone(),
+        path,
+        environment: archive.environment().clone(),
     })
 }
 
-fn verify_file(
-    path: &Path,
-    expected: &ArchiveHash,
-    limit: Option<u64>,
-) -> Result<(String, Vec<u8>), ArchiveError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| ArchiveError::Read {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(ArchiveError::NotRegular(path.to_owned()));
-    }
-    if limit.is_some_and(|limit| metadata.len() > limit) {
-        return Err(ArchiveError::ConfigTooLarge);
-    }
-    let mut file = open_no_follow(path).map_err(|source| ArchiveError::Read {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !file
-        .metadata()
-        .map_err(|source| ArchiveError::Read {
-            path: path.to_owned(),
-            source,
-        })?
-        .file_type()
-        .is_file()
-    {
-        return Err(ArchiveError::NotRegular(path.to_owned()));
-    }
-    let mut digest = Sha256::new();
-    let mut bytes = Vec::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let size = file
-            .read(&mut buffer)
-            .map_err(|source| ArchiveError::Read {
-                path: path.to_owned(),
-                source,
-            })?;
-        if size == 0 {
-            break;
-        }
-        if let Some(limit) = limit {
-            if bytes.len() as u64 + size as u64 > limit {
-                return Err(ArchiveError::ConfigTooLarge);
-            }
-            bytes.extend_from_slice(&buffer[..size]);
-        }
-        digest.update(&buffer[..size]);
-    }
-    let actual = format!("{:x}", digest.finalize());
-    if actual != expected.as_str() {
-        return Err(ArchiveError::ChecksumMismatch {
-            path: path.to_owned(),
-            expected: expected.clone(),
-            actual,
-        });
-    }
-    Ok((actual, bytes))
+fn verify_file(path: &Path, expected: &ArchiveHash) -> Result<(), ArchiveError> {
+    verify_contents(&mut open_regular_archive(path)?, path, expected)
 }
 
-fn copy_verified(
-    source_path: &Path,
-    destination: &Path,
+fn verify_contents(
+    file: &mut File,
+    path: &Path,
     expected: &ArchiveHash,
-    limit: Option<u64>,
 ) -> Result<(), ArchiveError> {
-    let metadata = fs::symlink_metadata(source_path).map_err(|source| ArchiveError::Read {
-        path: source_path.to_owned(),
-        source,
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(ArchiveError::NotRegular(source_path.to_owned()));
-    }
-    if limit.is_some_and(|limit| metadata.len() > limit) {
-        return Err(ArchiveError::ConfigTooLarge);
-    }
-    let mut source = open_no_follow(source_path).map_err(|source| ArchiveError::Read {
-        path: source_path.to_owned(),
-        source,
-    })?;
-    if !source
-        .metadata()
-        .map_err(|source| ArchiveError::Read {
-            path: source_path.to_owned(),
-            source,
-        })?
-        .file_type()
-        .is_file()
-    {
-        return Err(ArchiveError::NotRegular(source_path.to_owned()));
-    }
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut target = options
-        .open(destination)
-        .map_err(|source| ArchiveError::Store {
-            path: destination.to_owned(),
-            source,
-        })?;
     let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut total = 0_u64;
-    loop {
-        let size = source
-            .read(&mut buffer)
-            .map_err(|source| ArchiveError::Read {
-                path: source_path.to_owned(),
-                source,
-            })?;
-        if size == 0 {
-            break;
-        }
-        total += size as u64;
-        if limit.is_some_and(|limit| total > limit) {
-            return Err(ArchiveError::ConfigTooLarge);
-        }
-        digest.update(&buffer[..size]);
-        target
-            .write_all(&buffer[..size])
-            .map_err(|source| ArchiveError::Store {
-                path: destination.to_owned(),
-                source,
-            })?;
-    }
+    io::copy(file, &mut digest).map_err(|source| ArchiveError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
     let actual = format!("{:x}", digest.finalize());
     if actual != expected.as_str() {
         return Err(ArchiveError::ChecksumMismatch {
-            path: source_path.to_owned(),
+            path: path.to_owned(),
             expected: expected.clone(),
             actual,
         });
     }
-    target.sync_all().map_err(|source| ArchiveError::Store {
-        path: destination.to_owned(),
-        source,
-    })?;
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct ImageMetadata {
-    config: ImageConfig,
-}
-
-#[derive(Deserialize)]
-struct ImageConfig {
-    #[serde(rename = "Env")]
-    env: Vec<String>,
-}
-
-fn parse_environment(bytes: &[u8]) -> Result<BTreeMap<String, String>, ArchiveError> {
-    let metadata: ImageMetadata = serde_json::from_slice(bytes)?;
-    if metadata.config.env.len() > 256 {
-        return Err(ArchiveError::InvalidEnvironment(256));
+fn open_regular_archive(path: &Path) -> Result<File, ArchiveError> {
+    let read_error = |source| ArchiveError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    if !fs::symlink_metadata(path)
+        .map_err(read_error)?
+        .file_type()
+        .is_file()
+    {
+        return Err(ArchiveError::NotRegular(path.to_owned()));
     }
-    let mut environment = BTreeMap::new();
-    let mut total = 0_usize;
-    for (index, entry) in metadata.config.env.into_iter().enumerate() {
-        total += entry.len();
-        if total > 64 * 1024 {
-            return Err(ArchiveError::EnvironmentTooLarge);
-        }
-        let Some((key, value)) = entry.split_once('=') else {
-            return Err(ArchiveError::InvalidEnvironment(index));
-        };
-        if !valid_environment_entry(key, value)
-            || environment
-                .insert(key.to_owned(), value.to_owned())
-                .is_some()
-        {
-            return Err(ArchiveError::InvalidEnvironment(index));
-        }
+    let file = open_no_follow(path).map_err(read_error)?;
+    if !file.metadata().map_err(read_error)?.file_type().is_file() {
+        return Err(ArchiveError::NotRegular(path.to_owned()));
     }
-    Ok(environment)
+    Ok(file)
 }
 
 fn open_no_follow(path: &Path) -> std::io::Result<File> {
@@ -421,34 +237,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("reviewer.tar");
         fs::write(&path, b"archive bytes").unwrap();
-        let config =
-            br#"{"config":{"Env":["PATH=/usr/bin","CLAUDE_CODE_EXECUTABLE=/usr/bin/claude"]}}"#;
-        fs::write(dir.path().join("reviewer.tar.config.json"), config).unwrap();
         let checksum = ArchiveHash::new(format!("{:x}", Sha256::digest(b"archive bytes"))).unwrap();
-        let config_checksum = ArchiveHash::new(format!("{:x}", Sha256::digest(config))).unwrap();
-        let archive = VmArchive::new(path.clone(), checksum, config_checksum).unwrap();
-        let mut verified = verify_archive(&archive).unwrap();
-        assert_eq!(
-            verified.actual_sha256,
-            format!("{:x}", Sha256::digest(b"archive bytes"))
-        );
-        assert!(verified.matches(&archive));
-        assert_eq!(
-            verified.environment().get("CLAUDE_CODE_EXECUTABLE"),
-            Some(&"/usr/bin/claude".to_owned())
-        );
+        let environment =
+            BTreeMap::from([("CLAUDE_CODE_EXECUTABLE".into(), "/usr/bin/claude".into())]);
+        let archive = VmArchive::new(path.clone(), checksum, environment).unwrap();
+        assert!(verify_archive(&archive).unwrap().matches(&archive));
         let staged = stage_archive(&archive, &dir.path().join("private")).unwrap();
         assert_eq!(
             staged.environment().get("CLAUDE_CODE_EXECUTABLE").unwrap(),
             "/usr/bin/claude"
         );
         assert_eq!(fs::read(staged.path()).unwrap(), b"archive bytes");
-        verified.actual_sha256 = "0".repeat(64);
-        assert!(!verified.matches(&archive));
         fs::write(&path, b"changed bytes").unwrap();
         assert!(matches!(
             verify_archive(&archive),
             Err(ArchiveError::ChecksumMismatch { .. })
+        ));
+        assert!(matches!(
+            stage_archive(&archive, &dir.path().join("new-cache")),
+            Err(ArchiveError::ChecksumMismatch { path: changed, .. }) if changed == path
         ));
         fs::remove_file(&path).unwrap();
         assert!(matches!(
@@ -458,33 +265,24 @@ mod tests {
     }
 
     #[test]
-    fn metadata_changes_and_ambiguous_environment_are_rejected() {
+    fn rechecks_cached_bytes_and_uses_current_environment() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("reviewer.tar");
-        let config_path = dir.path().join("reviewer.tar.config.json");
-        let config = br#"{"config":{"Env":["CLAUDE_CODE_EXECUTABLE=/usr/bin/claude"]}}"#;
+        let cache = dir.path().join("private");
         fs::write(&path, b"archive bytes").unwrap();
-        fs::write(&config_path, config).unwrap();
-        let archive = VmArchive::new(
-            path,
-            ArchiveHash::new(format!("{:x}", Sha256::digest(b"archive bytes"))).unwrap(),
-            ArchiveHash::new(format!("{:x}", Sha256::digest(config))).unwrap(),
-        )
-        .unwrap();
-        fs::write(&config_path, b"changed metadata").unwrap();
+        let checksum = ArchiveHash::new(format!("{:x}", Sha256::digest(b"archive bytes"))).unwrap();
+        let first = VmArchive::new(path.clone(), checksum.clone(), BTreeMap::new()).unwrap();
+        let first_staged = stage_archive(&first, &cache).unwrap();
+        let environment = BTreeMap::from([("PATH".into(), "/usr/bin".into())]);
+        let second = VmArchive::new(path, checksum, environment.clone()).unwrap();
+        assert!(!verify_archive(&first).unwrap().matches(&second));
+        let second_staged = stage_archive(&second, &cache).unwrap();
+        assert_eq!(first_staged.path(), second_staged.path());
+        assert_eq!(second_staged.environment(), &environment);
+        fs::write(second_staged.path(), b"changed bytes").unwrap();
         assert!(matches!(
-            verify_archive(&archive),
-            Err(ArchiveError::ChecksumMismatch { path, .. }) if path == config_path
-        ));
-        let duplicate = br#"{"config":{"Env":["PATH=/usr/bin","PATH=/bin"]}}"#;
-        assert!(matches!(
-            parse_environment(duplicate),
-            Err(ArchiveError::InvalidEnvironment(_))
-        ));
-        let secret = br#"{"config":{"Env":["API_TOKEN=secret"]}}"#;
-        assert!(matches!(
-            parse_environment(secret),
-            Err(ArchiveError::InvalidEnvironment(_))
+            stage_archive(&second, &cache),
+            Err(ArchiveError::ChecksumMismatch { path, .. }) if path == second_staged.path()
         ));
     }
 
@@ -501,27 +299,13 @@ mod tests {
         let archive = VmArchive::new(
             link,
             ArchiveHash::new("a".repeat(64)).unwrap(),
-            ArchiveHash::new("c".repeat(64)).unwrap(),
+            BTreeMap::new(),
         )
         .unwrap();
         assert!(open_no_follow(archive.path()).is_err());
         assert!(matches!(
             verify_archive(&archive),
             Err(ArchiveError::NotRegular(_))
-        ));
-
-        let regular = dir.path().join("regular.tar");
-        fs::write(&regular, b"archive bytes").unwrap();
-        symlink(&target, dir.path().join("regular.tar.config.json")).unwrap();
-        let image = VmArchive::new(
-            regular,
-            ArchiveHash::new(format!("{:x}", Sha256::digest(b"archive bytes"))).unwrap(),
-            ArchiveHash::new("c".repeat(64)).unwrap(),
-        )
-        .unwrap();
-        assert!(matches!(
-            verify_archive(&image),
-            Err(ArchiveError::NotRegular(path)) if path == image.config_path()
         ));
     }
 

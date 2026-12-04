@@ -80,7 +80,7 @@ remote gateway deployment is not implemented.
 
 Create a private JSON configuration before using `prepare-review`,
 `gateway status`, or `run-review`.
-The configuration file has schema version 7;
+The configuration file has schema version 8;
 the state file uses schema version 8.
 Earlier configuration schemas are rejected during development;
 update the private file before running review commands.
@@ -95,7 +95,7 @@ replace the model, gateway, file paths, publishing account, and checksums with t
 
 ```json
 {
-  "schema_version": 7,
+  "schema_version": 8,
   "publisher_login": "expected-publisher-account",
   "execution": {
     "openshell": "/absolute/path/to/openshell",
@@ -146,7 +146,10 @@ replace the model, gateway, file paths, publishing account, and checksums with t
           "vm_archive": {
             "path": "images/claude/osi-claude-1.tar",
             "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "config_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "environment": {
+              "PATH": "/usr/local/bin:/usr/bin:/bin",
+              "CLAUDE_CODE_EXECUTABLE": "/usr/local/bin/claude"
+            }
           }
         }
       ]
@@ -223,7 +226,10 @@ and replace that repository's runner with:
   "vm_archive": {
     "path": "images/codex/osi-codex-1.tar",
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "config_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    "environment": {
+      "PATH": "/usr/local/bin:/usr/bin:/bin",
+      "CODEX_PATH": "/usr/local/bin/codex"
+    }
   }
 }
 ```
@@ -231,7 +237,7 @@ and replace that repository's runner with:
 For both reviewers, keep both `agents` entries and repository runners,
 with compatible configured models for each.
 Use an operator-managed OpenAI Responses-compatible provider for Codex;
-its explicit HTTPS endpoint, image executable, archive metadata, and policy requirements are described below.
+its explicit HTTPS endpoint, image executable, and policy requirements are described below.
 
 ## Paths and model selection
 
@@ -366,7 +372,7 @@ Read prompt snapshots only when requested, and keep their contents out of routin
 
 ### Update older configuration
 
-To update schema 6 configuration, move `prompt_file` from each `agents` entry to its repository and set `schema_version` to 7.
+If updating from schema 6, also move `prompt_file` from each `agents` entry to its repository.
 Consolidate repository conventions into the project file;
 reviewer tool instructions and full or incremental scope selection now belong to the application.
 
@@ -379,7 +385,7 @@ Download the matching `review-AGENT-linux-ARCH.tar` and
 `review-AGENT-linux-ARCH.tar.config.json` pair from that same release,
 along with `SHA256SUMS` and `release-manifest.json`.
 The manifest records the source commit, upstream CLI versions, base digest, and OCI image digests.
-Keep the rootfs tar uncompressed and the metadata beside it.
+Keep the rootfs tar uncompressed.
 
 Run this example from the directory containing your effective `config.json`
 (reported by `luthiai config-path`), after selecting an existing release:
@@ -407,28 +413,29 @@ After verification, find the entry in `repositories[].runners[]`
 whose `agent` matches the selected reviewer.
 Set its `vm_archive.path` to the tar path,
 `vm_archive.sha256` to the tar checksum,
-and `vm_archive.config_sha256` to the metadata checksum.
+and `vm_archive.environment` to an object populated from the release metadata's `config.Env`.
+Split each `NAME=value` entry at its first `=` and use the rest as the string value.
 Relative paths start at the configuration file's directory.
-The metadata filename must remain the complete tar filename plus `.config.json`.
-Use a new local release directory when upgrading, verify its files, and update all three values together.
-Pin the verified checksums in the configuration.
+Use a new local release directory when upgrading, verify its files, and update the path, checksum, and environment together.
 LuthiAI does not follow the GitHub Container Registry (GHCR) images' moving `latest` tag.
 
 Archive paths must end in `.tar` and name regular files rather than symlinks.
-Each archive needs a regular, separate OCI metadata file at `<archive>.config.json`.
-Both SHA-256 checksums must match their files.
-Calculate them with `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux,
-once for the tar and once for its `.config.json` file.
+LuthiAI verifies the tar using its configured SHA-256 at runtime.
+Keep the release metadata if you want a reference for the environment settings.
+
+To update a schema 7 configuration, verify the existing metadata against `vm_archive.config_sha256`,
+replace that field in each runner with the environment object described above,
+and set `schema_version` to 8.
+Saved reviews remain available, and a new round requires model validation against the updated configuration.
 
 The configuration contains no credentials and should be kept private with the state file.
 Replace the example gateway, provider, policy, and archive values
 with the operator-managed values for the same local VM gateway.
 The example checksums are placeholders and will fail verification.
-The policy checksum is SHA-256 of the policy file;
-the two VM image checksums cover the rootfs tar and its OCI metadata separately.
+The policy and archive checksums are SHA-256 of their respective files.
 
-LuthiAI extracts `config.Env` from the verified metadata
-and declares those non-secret values with OpenShell `--env` arguments.
+LuthiAI combines `vm_archive.environment`, `runner.environment`, and the adapter's required values
+and passes them with OpenShell `--env` arguments.
 The combined sandbox environment is limited to 64 KiB.
 The Claude image must define an absolute `CLAUDE_CODE_EXECUTABLE` path there.
 The Codex image must define `CODEX_PATH` with an absolute executable path instead.
@@ -460,7 +467,7 @@ the `agents[].id` value is a separate configured identifier.
 Do not put provider credentials or publishing credentials in this configuration.
 
 Codex requires an OpenAI Responses-compatible model provider and an explicit HTTPS `OPENAI_BASE_URL`
-in verified image metadata or `runner.environment`.
+in `vm_archive.environment` or `runner.environment`.
 The endpoint must have no embedded credentials, query, or fragment.
 Provider credentials stay in the operator-managed provider; do not put them in the environment configuration.
 
@@ -485,7 +492,7 @@ On Linux, `SSL_CERT_FILE` or `SSL_CERT_DIR` can select a PEM certificate bundle 
 
 ## Verify setup
 
-Check JSON syntax and verify the referenced prompt, policy, archive, and metadata files.
+Check JSON syntax and verify the referenced prompt, policy, and archive files and the configured image environment.
 Compute file hashes and compare them with the operator's trusted expected values;
 do not replace a mismatching expected checksum merely to make verification pass.
 

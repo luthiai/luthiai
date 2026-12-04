@@ -172,9 +172,10 @@ If the proposed approach is an anti-pattern, explain why and offer an idiomatic 
   before creating a sandbox.
   Manage review sandboxes, not the gateway, its providers, or their credentials and rotation.
 - Pin OCI images by digest.
-  For VM archives and their separate OCI metadata, reject symlinks,
-  hash the opened files, and reverify private copies before execution.
-  Read image environment values only from verified metadata.
+  For VM archives, reject symlinks, hash the opened files,
+  and reverify private copies before execution.
+  Read image environment values from trusted VM archive configuration
+  and bind them to model validation and round startup.
   Do not log credentials, tokens, prompts containing secrets, or draft text by default.
   Keep secret material out of repository files.
 - Verify an actual agent tool call under its exact CLI flags and working directory

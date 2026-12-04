@@ -2,7 +2,7 @@
 
 use crate::archive::VerifiedArchive;
 use crate::config::{
-    AgentId, ModelId, PromptHash, PromptSelection, ResolvedReviewModel, VmArchive,
+    AgentId, ModelId, PromptHash, PromptSelection, ResolvedReviewModel, VmArchiveIdentity,
 };
 use crate::model::{
     Authorization, AuthorizationScope, HeadSha, InputRevision, ObservedDiscussion, PrKey,
@@ -202,7 +202,7 @@ pub struct ModelValidation {
     format_sha256: PromptHash,
     execution_sha256: PromptHash,
     runner_sha256: PromptHash,
-    vm_archive: VmArchive,
+    vm_archive: VmArchiveIdentity,
 }
 
 impl ModelValidation {
@@ -235,7 +235,7 @@ impl ModelValidation {
                 == crate::prompt_builder::rules_hash(choice.agent().runner().kind())
             && self.execution_sha256 == *choice.execution().hash()
             && self.runner_sha256 == *choice.agent().runner().hash()
-            && self.vm_archive == *choice.archive()
+            && self.vm_archive == *choice.archive().identity()
     }
 
     fn matches_round(&self, round: &RoundRecord) -> bool {
@@ -249,7 +249,7 @@ impl ModelValidation {
             && self.execution_sha256 == *round.execution_hash()
             && self.runner_sha256 == *round.runner_hash()
             && self.vm_archive.checksum() == round.archive_hash()
-            && self.vm_archive.config_checksum() == round.archive_config_hash()
+            && self.vm_archive.environment_checksum() == round.archive_environment_hash()
     }
 }
 
@@ -508,7 +508,7 @@ impl State {
             || round.execution_hash() != choice.execution().hash()
             || round.runner_hash() != choice.agent().runner().hash()
             || round.archive_hash() != choice.archive().checksum()
-            || round.archive_config_hash() != choice.archive().config_checksum()
+            || round.archive_environment_hash() != choice.archive().environment_checksum()
         {
             return Err(RoundStateError::ModelNotValidated);
         }
@@ -1011,7 +1011,7 @@ impl State {
             format_sha256: crate::prompt_builder::rules_hash(choice.agent().runner().kind()),
             execution_sha256: choice.execution().hash().clone(),
             runner_sha256: choice.agent().runner().hash().clone(),
-            vm_archive: choice.archive().clone(),
+            vm_archive: choice.archive().identity().clone(),
         };
         let changed = request.model_validation.as_ref() != Some(&validation);
         request.model_validation = Some(validation);
@@ -1763,7 +1763,7 @@ mod tests {
     #[test]
     fn model_validation_tracks_exact_inputs_and_is_cleared_by_changes() {
         let raw = serde_json::json!({
-            "schema_version":7,
+            "schema_version":8,
             "execution": crate::config::test_execution_json(),
             "models":[{"id":"model-alpha", "coauthors":[]}],
             "agents":[
@@ -1775,7 +1775,7 @@ mod tests {
                 "vm_archive":{
                     "path":std::env::temp_dir().join("reviewer.tar").to_str().unwrap(),
                     "sha256":"a".repeat(64),
-                    "config_sha256":"c".repeat(64)
+                    "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}
                 }
             }]}]
         });
@@ -1856,10 +1856,10 @@ mod tests {
             ),
             Err(ModelValidationError::Blocked(Readiness::ChecksPending))
         ));
-        let other_archive = VmArchive::new(
+        let other_archive = crate::config::VmArchive::new(
             std::env::temp_dir().join("different.tar"),
             crate::config::ArchiveHash::new("a".repeat(64)).unwrap(),
-            crate::config::ArchiveHash::new("c".repeat(64)).unwrap(),
+            Default::default(),
         )
         .unwrap();
         let wrong_verification = VerifiedArchive::for_test(&other_archive);
@@ -1989,11 +1989,11 @@ mod tests {
                 .unwrap()
                 .matches(&changed_other_agent.review_models_for(&key()).unwrap()[0])
         );
-        let mut changed_metadata = raw.clone();
-        changed_metadata["repositories"][0]["runners"][0]["vm_archive"]["config_sha256"] =
-            "d".repeat(64).into();
-        let changed_metadata = ReviewConfig::from_json(
-            &serde_json::to_vec(&changed_metadata).unwrap(),
+        let mut changed_environment = raw.clone();
+        changed_environment["repositories"][0]["runners"][0]["vm_archive"]["environment"]["PATH"] =
+            "/usr/local/bin:/usr/bin".into();
+        let changed_environment = ReviewConfig::from_json(
+            &serde_json::to_vec(&changed_environment).unwrap(),
             std::path::Path::new("config.json"),
         )
         .unwrap();
@@ -2003,7 +2003,20 @@ mod tests {
                 .unwrap()
                 .model_validation()
                 .unwrap()
-                .matches(&changed_metadata.review_models_for(&key()).unwrap()[0])
+                .matches(&changed_environment.review_models_for(&key()).unwrap()[0])
+        );
+        let mut old_archive = serde_json::to_value(&state).unwrap();
+        old_archive["requests"][0]["model_validation"]["vm_archive"]["config_sha256"] =
+            "c".repeat(64).into();
+        let old_archive: State = serde_json::from_value(old_archive).unwrap();
+        old_archive.validate().unwrap();
+        assert!(
+            !old_archive
+                .get(&key())
+                .unwrap()
+                .model_validation()
+                .unwrap()
+                .matches(&review_models[0])
         );
         let mut old_format = serde_json::to_value(&state).unwrap();
         old_format["requests"][0]["model_validation"]["format_sha256"] = "b".repeat(64).into();
@@ -2089,12 +2102,12 @@ mod tests {
     #[test]
     fn rejection_preserves_authorization_and_only_clears_matching_model_validation() {
         let raw = serde_json::json!({
-            "schema_version":7,
+            "schema_version":8,
             "execution": crate::config::test_execution_json(),
             "models":[{"id":"model-alpha", "coauthors":[]}],
             "agents":[{"id":"claude", "models":["model-alpha"], "runner":crate::config::test_runner_json()}],
             "repositories":[{"name":"owner/repo", "prompt_file": crate::config::test_prompt_file("review.md"), "review_models":["model-alpha"], "runners":[{
-                "agent":"claude", "vm_archive":{"path":std::env::temp_dir().join("reviewer.tar"), "sha256":"a".repeat(64), "config_sha256":"c".repeat(64)}
+                "agent":"claude", "vm_archive":{"path":std::env::temp_dir().join("reviewer.tar"), "sha256":"a".repeat(64), "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}}
             }]}]
         });
         let config = ReviewConfig::from_json(
@@ -2846,12 +2859,12 @@ mod tests {
     #[test]
     fn revocation_between_creation_and_dispatch_prevents_consumption() {
         let raw = serde_json::json!({
-            "schema_version":7,
+            "schema_version":8,
             "execution": crate::config::test_execution_json(),
             "models":[{"id":"model-alpha", "coauthors":[]}],
             "agents":[{"id":"claude", "models":["model-alpha"], "runner":crate::config::test_runner_json()}],
             "repositories":[{"name":"owner/repo", "prompt_file": crate::config::test_prompt_file("review.md"), "review_models":["model-alpha"], "runners":[{
-                "agent":"claude", "vm_archive":{"path":std::env::temp_dir().join("reviewer.tar"), "sha256":"a".repeat(64), "config_sha256":"c".repeat(64)}
+                "agent":"claude", "vm_archive":{"path":std::env::temp_dir().join("reviewer.tar"), "sha256":"a".repeat(64), "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}}
             }]}]
         });
         let config = ReviewConfig::from_json(

@@ -1,7 +1,7 @@
 //! Loads trusted review configuration and prompt files into validated runner snapshots.
 
 use crate::{PrKey, StateError, model::valid_github_login, sandbox_layout};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -51,6 +51,8 @@ pub enum ConfigError {
     InvalidArchivePath(PathBuf),
     #[error("SHA-256 must contain 64 hexadecimal characters")]
     InvalidArchiveChecksum,
+    #[error("vm_archive.environment must contain bounded, non-secret values")]
+    InvalidArchiveEnvironment,
     #[error("{0} has an empty or oversized review prompt (maximum 64 KiB)")]
     InvalidPrompt(String),
     #[error("{owner} prompt_file must name a regular file: {}", path.display())]
@@ -365,66 +367,109 @@ impl fmt::Display for ArchiveHash {
     }
 }
 
-/// A local VM rootfs tar and its separate OCI configuration sidecar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RawVmArchive")]
+/// A local VM rootfs tar and its configured image environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmArchive {
-    path: PathBuf,
-    sha256: ArchiveHash,
-    config_sha256: ArchiveHash,
+    identity: VmArchiveIdentity,
+    environment: BTreeMap<String, String>,
 }
 
 impl VmArchive {
     pub fn new(
         path: PathBuf,
         sha256: ArchiveHash,
-        config_sha256: ArchiveHash,
+        environment: BTreeMap<String, String>,
     ) -> Result<Self, ConfigError> {
-        let valid = path.is_absolute()
-            && path.extension().is_some_and(|extension| extension == "tar")
-            && !path
-                .components()
-                .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
-            && path.to_str().is_some_and(|value| {
-                !value.chars().any(|character| {
-                    character.is_control()
-                        || matches!(
-                            character,
-                            '\u{061c}'
-                                | '\u{200e}'
-                                | '\u{200f}'
-                                | '\u{202a}'..='\u{202e}'
-                                | '\u{2066}'..='\u{2069}'
-                        )
-                })
-            });
-        if !valid {
-            return Err(ConfigError::InvalidArchivePath(path));
+        let path = validate_archive_path(path)?;
+        if !valid_environment(&environment) {
+            return Err(ConfigError::InvalidArchiveEnvironment);
         }
+        // The prefix distinguishes this digest from old OCI JSON checksums in saved state.
+        let mut digest = Sha256::new();
+        digest.update(b"vm_archive.environment\0");
+        digest.update(serde_json::to_vec(&environment)?);
         Ok(Self {
-            path,
-            sha256,
-            config_sha256,
+            identity: VmArchiveIdentity {
+                path,
+                sha256,
+                environment_sha256: ArchiveHash(format!("{:x}", digest.finalize())),
+            },
+            environment,
         })
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.identity.path
     }
 
     pub fn checksum(&self) -> &ArchiveHash {
+        self.identity.checksum()
+    }
+
+    pub fn environment(&self) -> &BTreeMap<String, String> {
+        &self.environment
+    }
+
+    pub fn environment_checksum(&self) -> &ArchiveHash {
+        self.identity.environment_checksum()
+    }
+
+    pub(crate) fn identity(&self) -> &VmArchiveIdentity {
+        &self.identity
+    }
+}
+
+/// Persist only the archive identity, including a digest of its environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VmArchiveIdentity {
+    #[serde(deserialize_with = "deserialize_archive_path")]
+    path: PathBuf,
+    sha256: ArchiveHash,
+    // Preserve the state field name used for the original OCI config checksum.
+    #[serde(rename = "config_sha256")]
+    environment_sha256: ArchiveHash,
+}
+
+impl VmArchiveIdentity {
+    pub(crate) fn checksum(&self) -> &ArchiveHash {
         &self.sha256
     }
 
-    pub fn config_path(&self) -> PathBuf {
-        let mut name = self.path.as_os_str().to_os_string();
-        name.push(".config.json");
-        PathBuf::from(name)
+    pub(crate) fn environment_checksum(&self) -> &ArchiveHash {
+        &self.environment_sha256
     }
+}
 
-    pub fn config_checksum(&self) -> &ArchiveHash {
-        &self.config_sha256
+fn deserialize_archive_path<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PathBuf, D::Error> {
+    validate_archive_path(PathBuf::deserialize(deserializer)?).map_err(de::Error::custom)
+}
+
+fn validate_archive_path(path: PathBuf) -> Result<PathBuf, ConfigError> {
+    let valid = path.is_absolute()
+        && path.extension().is_some_and(|extension| extension == "tar")
+        && !path
+            .components()
+            .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+        && path.to_str().is_some_and(|value| {
+            !value.chars().any(|character| {
+                character.is_control()
+                    || matches!(
+                        character,
+                        '\u{061c}'
+                            | '\u{200e}'
+                            | '\u{200f}'
+                            | '\u{202a}'..='\u{202e}'
+                            | '\u{2066}'..='\u{2069}'
+                    )
+            })
+        });
+    if !valid {
+        return Err(ConfigError::InvalidArchivePath(path));
     }
+    Ok(path)
 }
 
 #[derive(Deserialize)]
@@ -432,7 +477,8 @@ impl VmArchive {
 struct RawVmArchive {
     path: PathBuf,
     sha256: String,
-    config_sha256: String,
+    #[serde(deserialize_with = "deserialize_environment")]
+    environment: BTreeMap<String, String>,
 }
 
 impl TryFrom<RawVmArchive> for VmArchive {
@@ -442,7 +488,7 @@ impl TryFrom<RawVmArchive> for VmArchive {
         Self::new(
             value.path,
             ArchiveHash::new(value.sha256)?,
-            ArchiveHash::new(value.config_sha256)?,
+            value.environment,
         )
     }
 }
@@ -655,7 +701,45 @@ pub(crate) fn valid_vm_absolute_path(value: &str) -> bool {
     })
 }
 
-pub(crate) fn valid_environment_entry(key: &str, value: &str) -> bool {
+fn deserialize_environment<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    struct EnvironmentVisitor;
+
+    impl<'de> de::Visitor<'de> for EnvironmentVisitor {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an object mapping environment names to strings")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut values = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if values.insert(key, value).is_some() {
+                    return Err(de::Error::custom("duplicate environment name"));
+                }
+            }
+            Ok(values)
+        }
+    }
+
+    deserializer.deserialize_map(EnvironmentVisitor)
+}
+
+fn valid_environment(environment: &BTreeMap<String, String>) -> bool {
+    environment.len() <= 256
+        && environment
+            .iter()
+            .all(|(key, value)| valid_environment_entry(key, value))
+        && environment
+            .iter()
+            .map(|(key, value)| key.len() + value.len() + 1)
+            .sum::<usize>()
+            <= 64 * 1024
+}
+
+fn valid_environment_entry(key: &str, value: &str) -> bool {
     let uppercase = key.to_ascii_uppercase();
     !key.is_empty()
         && key.len() <= 128
@@ -737,7 +821,7 @@ pub struct AgentRunnerConfig {
 struct RawAgentRunner {
     kind: String,
     model_provider: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_environment")]
     environment: BTreeMap<String, String>,
     policy: PathBuf,
     policy_sha256: String,
@@ -785,17 +869,7 @@ impl TryFrom<RawAgentRunner> for AgentRunnerConfig {
                 "hold command must start with an absolute VM executable and contain bounded single-line arguments".into(),
             ));
         }
-        if raw.environment.len() > 256
-            || raw
-                .environment
-                .iter()
-                .map(|(key, value)| key.len() + value.len() + 1)
-                .sum::<usize>()
-                > 64 * 1024
-            || raw
-                .environment
-                .iter()
-                .any(|(key, value)| !valid_environment_entry(key, value))
+        if !valid_environment(&raw.environment)
             || raw
                 .environment
                 .keys()
@@ -1063,7 +1137,7 @@ impl ReviewConfig {
     /// Load configuration, resolving host paths relative to the JSON file's directory.
     pub fn from_json(bytes: &[u8], config_path: &Path) -> Result<Self, ConfigError> {
         let header: SchemaHeader = serde_json::from_slice(bytes)?;
-        if header.schema_version != 7 {
+        if header.schema_version != 8 {
             return Err(ConfigError::UnsupportedSchema(header.schema_version));
         }
         let mut raw: RawConfig = serde_json::from_slice(bytes)?;
@@ -1513,7 +1587,7 @@ mod tests {
 
     fn config_json() -> serde_json::Value {
         serde_json::json!({
-            "schema_version": 7,
+            "schema_version": 8,
             "execution": test_execution_json(),
             "models": [
                 {"id": "model-alpha", "coauthors": [{"name":"Model Alpha", "email":"model@example.com"}]},
@@ -1535,8 +1609,8 @@ mod tests {
                 "name": "Owner/Repo", "prompt_file": crate::config::test_prompt_file("review.md"),
                 "review_models": ["model-alpha", "model-beta"],
                 "runners": [
-                    {"agent": "codex", "vm_archive": {"path": archive_path("codex.tar"), "sha256": "b".repeat(64), "config_sha256": "c".repeat(64)}},
-                    {"agent": "claude", "vm_archive": {"path": archive_path("claude.tar"), "sha256": "a".repeat(64), "config_sha256": "d".repeat(64)}}
+                    {"agent": "codex", "vm_archive": {"path": archive_path("codex.tar"), "sha256": "b".repeat(64), "environment":{"CODEX_PATH":"/usr/local/bin/codex"}}},
+                    {"agent": "claude", "vm_archive": {"path": archive_path("claude.tar"), "sha256": "a".repeat(64), "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}}}
                 ]
             }]
         })
@@ -1846,8 +1920,8 @@ mod tests {
             directory.path().join("images/codex.tar")
         );
         assert_eq!(
-            runners[0].archive.config_path(),
-            directory.path().join("images/codex.tar.config.json")
+            runners[0].archive.environment()["CODEX_PATH"],
+            "/usr/local/bin/codex"
         );
         assert_eq!(runners[1].archive.path(), absolute_archive);
         assert_eq!(config.repositories[0].prompt, "Project guidance.\n");
@@ -2068,6 +2142,10 @@ mod tests {
     #[test]
     fn rejects_previous_schema_and_inline_prompt_fields() {
         assert!(matches!(
+            ReviewConfig::from_json(br#"{"schema_version":7}"#, Path::new("config.json")),
+            Err(ConfigError::UnsupportedSchema(7))
+        ));
+        assert!(matches!(
             ReviewConfig::from_json(br#"{"schema_version":6}"#, Path::new("config.json")),
             Err(ConfigError::UnsupportedSchema(6))
         ));
@@ -2093,6 +2171,35 @@ mod tests {
             .remove("prompt_file");
         assert!(matches!(
             ReviewConfig::from_json(&serde_json::to_vec(&raw).unwrap(), Path::new("config.json")),
+            Err(ConfigError::Json(_))
+        ));
+    }
+
+    #[test]
+    fn archive_environment_rejects_duplicate_secret_and_oversized_entries() {
+        let archive_path = std::env::temp_dir().join("reviewer.tar");
+        let checksum = ArchiveHash::new("a".repeat(64)).unwrap();
+        for environment in [
+            BTreeMap::from([("API_TOKEN".to_owned(), "test".to_owned())]),
+            BTreeMap::from([("PATH".to_owned(), "/bin\n/usr/bin".to_owned())]),
+            (0..9)
+                .map(|index| (format!("VAR_{index}"), "a".repeat(8192)))
+                .collect(),
+        ] {
+            assert!(matches!(
+                VmArchive::new(archive_path.clone(), checksum.clone(), environment),
+                Err(ConfigError::InvalidArchiveEnvironment)
+            ));
+        }
+
+        let mut raw = config_json();
+        raw["repositories"][0]["runners"][0]["vm_archive"]["environment"] =
+            serde_json::json!({"PATH":"/first"});
+        let duplicate = serde_json::to_string(&raw)
+            .unwrap()
+            .replace(r#""PATH":"/first""#, r#""PATH":"/first","PATH":"/second""#);
+        assert!(matches!(
+            ReviewConfig::from_json(duplicate.as_bytes(), Path::new("config.json")),
             Err(ConfigError::Json(_))
         ));
     }

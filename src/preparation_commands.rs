@@ -334,14 +334,14 @@ mod tests {
             .unwrap();
         storage::save(&state_file, &state).unwrap();
         let config = serde_json::to_vec(&serde_json::json!({
-            "schema_version": 7,
+            "schema_version": 8,
             "execution": {"openshell": directory.join("openshell"), "gateway":"gateway", "workspace":"default", "driver":"vm", "github_provider":"github-ro"},
             "models": [{"id":"model-alpha", "coauthors":[]}],
             "agents": [{"id":"claude", "models":["model-alpha"], "runner": {
                 "kind":"claude", "model_provider":"model-provider", "policy": directory.join("policy.yaml"), "policy_sha256":"b".repeat(64), "hold_command":["/bin/sleep","3600"]
             }}],
             "repositories": [{"name":"owner/repo", "prompt_file": "review.md", "review_models":["model-alpha"], "runners":[{
-                "agent":"claude", "vm_archive":{"path": directory.join("reviewer.tar"), "sha256":"a".repeat(64), "config_sha256":"c".repeat(64)}
+                "agent":"claude", "vm_archive":{"path": directory.join("reviewer.tar"), "sha256":"a".repeat(64), "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}}
             }]}],
         })).unwrap();
         fs::write(directory.join("review.md"), "Review the pull request.\n").unwrap();

@@ -634,12 +634,8 @@ fn run_prepare(
     println!("  VM archive: {}", resolved.archive().path().display());
     println!("  archive SHA-256: {}", resolved.archive().checksum());
     println!(
-        "  VM metadata: {}",
-        resolved.archive().config_path().display()
-    );
-    println!(
-        "  metadata SHA-256: {}",
-        resolved.archive().config_checksum()
+        "  archive environment SHA-256: {}",
+        resolved.archive().environment_checksum()
     );
     println!("  readiness: {}", preparation.readiness());
     Ok(())

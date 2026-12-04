@@ -75,8 +75,9 @@ The gateway operator supplies an already-running OpenShell gateway and compatibl
 this may be the lead developer or another administrator.
 Reviewer archives and their OCI metadata are published in
 [luthiai/review-images releases](https://github.com/luthiai/review-images/releases).
+LuthiAI reads the image environment from its local configuration.
 Follow the [VM image setup guide](skills/luthiai/references/configuration.md#vm-images-and-policies)
-to select a release and configure its verified downloads.
+to select an archive and copy its environment settings into the configuration.
 Configuration stays in private local files shared by the GUI and CLI.
 
 ### Refine review prompts

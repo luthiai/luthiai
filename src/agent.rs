@@ -40,10 +40,10 @@ pub fn adapter(kind: AgentKind) -> &'static dyn AgentAdapter {
 
 #[derive(Debug, Error)]
 pub enum AgentPreparationError {
-    #[error("VM image configuration lacks an absolute {variable} path")]
+    #[error("vm_archive.environment lacks an absolute {variable} path")]
     MissingExecutable { variable: &'static str },
     #[error(
-        "Codex requires an absolute HTTPS OPENAI_BASE_URL without credentials, query, or fragment in image metadata or runner.environment"
+        "Codex requires an absolute HTTPS OPENAI_BASE_URL without credentials, query, or fragment in vm_archive.environment or runner.environment"
     )]
     InvalidCodexEndpoint,
 }
@@ -412,7 +412,7 @@ mod tests {
         let mut runner = crate::config::test_runner_json();
         runner["kind"] = kind.as_str().into();
         let raw = serde_json::json!({
-            "schema_version": 7,
+            "schema_version": 8,
             "execution": crate::config::test_execution_json(),
             "models": [{"id": "model-alpha", "coauthors": []}],
             "agents": [{"id": "reviewer", "models": ["model-alpha"],
@@ -420,7 +420,7 @@ mod tests {
             "repositories": [{"name": "owner/repo", "prompt_file": crate::config::test_prompt_file("review.md"), "review_models": ["model-alpha"],
                 "runners": [{"agent": "reviewer", "vm_archive": {
                     "path": std::env::temp_dir().join("reviewer.tar"),
-                    "sha256": "a".repeat(64), "config_sha256": "b".repeat(64)
+                    "sha256": "a".repeat(64), "environment":{"CLAUDE_CODE_EXECUTABLE":"/usr/local/bin/claude"}
                 }}]}]
         });
         let config =
