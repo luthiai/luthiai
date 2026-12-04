@@ -1022,6 +1022,7 @@ mod tests {
             "revision",
             "authorization",
             "model_validation",
+            "configuration",
             "archive_environment",
             "prompt_file",
             "selected_model",
@@ -1049,6 +1050,7 @@ mod tests {
                 "model_validation" => {
                     saved["requests"][0]["model_validation"] = serde_json::Value::Null
                 }
+                "configuration" => current_config.push(b'\n'),
                 "archive_environment" => {
                     let mut changed: serde_json::Value = serde_json::from_slice(&config).unwrap();
                     changed["repositories"][0]["runners"][0]["vm_archive"]["environment"]["PATH"] =
@@ -1104,7 +1106,7 @@ mod tests {
                     error,
                     InspectionError::State(StateError::RequestNotFound(_))
                 )),
-                "archive_environment" | "prompt_file" | "authorization" => {
+                "configuration" | "archive_environment" | "prompt_file" | "authorization" => {
                     assert!(matches!(error, InspectionError::RulesChanged))
                 }
                 "model_validation" | "selected_model" | "selected_prompt" | "saved_prompt" => {

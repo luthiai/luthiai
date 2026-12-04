@@ -191,7 +191,8 @@ It supplies a flattened, uncompressed rootfs `.tar` and the matching raw OCI con
 at `<archive>.config.json` for each reviewer and Linux architecture.
 Use the release's `config.Env` as the source for `vm_archive.environment`,
 including the adapter's absolute executable path.
-At runtime, LuthiAI verifies the tar against its configured SHA-256 and reads the environment from the trusted configuration.
+At runtime, LuthiAI verifies the tar against its configured SHA-256
+and reads the environment from the trusted configuration.
 The archive checksum and a digest of the environment bind model validation and round startup to those inputs.
 Image versions advance independently of application versions.
 The configuration loader resolves relative host paths against the directory containing `config.json`.

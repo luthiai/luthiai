@@ -381,11 +381,13 @@ reviewer tool instructions and full or incremental scope selection now belong to
 Select a fixed version from
 [luthiai/review-images releases](https://github.com/luthiai/review-images/releases).
 Choose `amd64` or `arm64` for the OpenShell VM host and `claude` or `codex` for the reviewer.
-Download the matching `review-AGENT-linux-ARCH.tar` and
-`review-AGENT-linux-ARCH.tar.config.json` pair from that same release,
+Download `review-AGENT-linux-ARCH.tar` and its matching
+`review-AGENT-linux-ARCH.tar.config.json` from that same release,
 along with `SHA256SUMS` and `release-manifest.json`.
 The manifest records the source commit, upstream CLI versions, base digest, and OCI image digests.
-Keep the rootfs tar uncompressed.
+
+During setup, use `config.Env` from the OCI metadata to populate `vm_archive.environment`.
+At runtime, LuthiAI uses the uncompressed tar and the environment declared in the local configuration.
 
 Run this example from the directory containing your effective `config.json`
 (reported by `luthiai config-path`), after selecting an existing release:
@@ -416,12 +418,13 @@ Set its `vm_archive.path` to the tar path,
 and `vm_archive.environment` to an object populated from the release metadata's `config.Env`.
 Split each `NAME=value` entry at its first `=` and use the rest as the string value.
 Relative paths start at the configuration file's directory.
-Use a new local release directory when upgrading, verify its files, and update the path, checksum, and environment together.
+Use a new local release directory when upgrading,
+verify its files,
+and update the path, checksum, and environment together.
 LuthiAI does not follow the GitHub Container Registry (GHCR) images' moving `latest` tag.
 
 Archive paths must end in `.tar` and name regular files rather than symlinks.
 LuthiAI verifies the tar using its configured SHA-256 at runtime.
-Keep the release metadata if you want a reference for the environment settings.
 
 To update a schema 7 configuration, verify the existing metadata against `vm_archive.config_sha256`,
 replace that field in each runner with the environment object described above,
