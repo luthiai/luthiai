@@ -2,7 +2,7 @@
 name: luthiai
 description: Configure and operate LuthiAI through its installed CLI. Use for repository, model, and project-prompt setup or for coordinating GitHub PR reviews, private drafts, and recovery.
 metadata:
-  version: "0.1.0"
+  version: "0.3.0-next"
 ---
 
 # LuthiAI
