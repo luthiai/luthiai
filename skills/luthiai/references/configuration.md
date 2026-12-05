@@ -63,7 +63,7 @@ Keep the state file private to the lead operator.
 
 ## OpenShell prerequisites
 
-Install the OpenShell 0.1.7 CLI and configure its named gateway and workspace
+Install the OpenShell 0.1.8 CLI and configure its named gateway and workspace
 before running `gateway status` or `run-review`.
 The gateway operator starts the gateway with VM or Kubernetes driver support,
 enables trusted VM mount configuration when using VM,
@@ -72,6 +72,8 @@ and a GitHub provider restricted to read-only REST access.
 LuthiAI checks authenticated access and named provider availability,
 and rejects a write-capable GitHub policy when the gateway exposes one.
 The operator remains responsible for provider policy and credential rotation.
+When upgrading a gateway, check the credential placement and upgrade order in the
+[OpenShell 0.1.8 release notes](https://github.com/NVIDIA/OpenShell/releases/tag/v0.1.8).
 
 The VM gateway must run on the host that holds the staged archive and mount paths.
 The VM runner supports macOS and Linux hosts.
@@ -525,7 +527,7 @@ Keep network enforcement and provider restrictions enabled.
 
 Before dispatch, LuthiAI uploads only the round's checkout, trusted instructions, and initial output directory.
 It disables Git-ignore filtering so `.git` and ignored review inputs remain available.
-OpenShell 0.1.7 preserves symbolic links in the upload archive.
+OpenShell 0.1.8 preserves symbolic links in the upload archive.
 Their targets resolve in the sandbox, and host files outside the uploaded directories stay on the operator's machine.
 It removes write permissions from the uploaded checkout and instructions.
 These file modes prevent accidental writes, but the sandbox user owns the copies and can change their modes.

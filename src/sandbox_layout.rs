@@ -1,6 +1,6 @@
 //! Fixed sandbox paths and limits shared by review records and execution adapters.
 
-/// Maximum ASCII sandbox-name length accepted by OpenShell 0.1.7.
+/// Maximum ASCII sandbox-name length accepted by OpenShell.
 pub(crate) const OPENSHELL_SANDBOX_NAME_LIMIT: usize = 19;
 
 pub const WORKDIR_TARGET: &str = "/sandbox";

@@ -1,4 +1,4 @@
-//! Synchronous OpenShell 0.1.7 adapter for an operator-managed gateway.
+//! Synchronous OpenShell adapter for an operator-managed gateway.
 
 mod backend;
 
@@ -24,7 +24,7 @@ pub enum OpenShellError {
     PlatformUnsupported,
     #[error("podman review execution is unsupported; configure the vm or kubernetes driver")]
     PodmanUnsupported,
-    #[error("OpenShell CLI must be version 0.1.7")]
+    #[error("OpenShell CLI must be version 0.1.8")]
     IncompatibleCli,
     #[error("running OpenShell {step}: {source}")]
     Launch {
@@ -102,7 +102,7 @@ impl<'a> OpenShell<'a> {
         backend::for_driver(self.config.driver())?.check_platform()?;
         let version = self.command(&["--version"], "version")?;
         if !version.status.success()
-            || std::str::from_utf8(&version.stdout).ok().map(str::trim) != Some("openshell 0.1.7")
+            || std::str::from_utf8(&version.stdout).ok().map(str::trim) != Some("openshell 0.1.8")
         {
             return Err(OpenShellError::IncompatibleCli);
         }
@@ -645,6 +645,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("openshell");
         let calls = dir.path().join("calls.txt");
+        let version = dir.path().join("version.txt");
         let fail_upload = dir.path().join("fail-upload");
         let gateway_info = dir.path().join("gateway.json");
         fs::write(
@@ -653,8 +654,8 @@ mod tests {
         )
         .unwrap();
         fs::write(&executable, format!(
-            "#!/bin/sh\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{}'\ncase \"$*\" in\n*--version*) echo 'openshell 0.1.7';;\n*'gateway info'*) cat '{}' ;;\n*'provider get'*) for last do :; done; echo \"Type: $last\";;\n*'profile describe'*test-model-provider*) echo '{{\"inference_capable\":true}}';;\n*'profile describe'*test-github-provider*) echo '{{\"inference_capable\":false,\"endpoints\":[{{\"host\":\"api.github.com\",\"port\":443,\"protocol\":\"rest\",\"access\":\"read-only\",\"enforcement\":\"enforce\"}}]}}';;\n*'sandbox upload'*) if test -e '{}'; then echo private-adapter-output >&2; exit 1; fi;;\nesac\n",
-            calls.display(), gateway_info.display(), fail_upload.display(),
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{}'\ncase \"$*\" in\n*--version*) cat '{}';;\n*'gateway info'*) cat '{}' ;;\n*'provider get'*) for last do :; done; echo \"Type: $last\";;\n*'profile describe'*test-model-provider*) echo '{{\"inference_capable\":true}}';;\n*'profile describe'*test-github-provider*) echo '{{\"inference_capable\":false,\"endpoints\":[{{\"host\":\"api.github.com\",\"port\":443,\"protocol\":\"rest\",\"access\":\"read-only\",\"enforcement\":\"enforce\"}}]}}';;\n*'sandbox upload'*) if test -e '{}'; then echo private-adapter-output >&2; exit 1; fi;;\nesac\n",
+            calls.display(), version.display(), gateway_info.display(), fail_upload.display(),
         )).unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let policy = dir.path().join("policy.yaml");
@@ -685,6 +686,13 @@ mod tests {
         )
         .unwrap();
         let shell = OpenShell::new(config.execution());
+        fs::write(&version, b"openshell 0.1.7\n").unwrap();
+        assert!(matches!(
+            shell.preflight_gateway(),
+            Err(OpenShellError::IncompatibleCli)
+        ));
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
+        fs::write(&version, b"openshell 0.1.8\n").unwrap();
         shell.preflight_gateway().unwrap();
         let key = PrKey::new("owner/repo", 42).unwrap();
         let choices = config.review_models_for(&key).unwrap();
@@ -756,7 +764,7 @@ mod tests {
         let executable = dir.path().join("openshell");
         let calls = dir.path().join("calls.txt");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *--version*) echo 'openshell 0.1.7';;\n  *'gateway info'*) echo '{{\"compute_drivers\":[{{\"name\":\"vm\"}}]}}';;\n  *'provider get'*) for last do :; done; echo \"Type: $last\";;\n  *test-model-provider*) echo '{{\"inference_capable\":true}}';;\n  *test-github-provider*) echo '{{\"inference_capable\":false,\"endpoints\":[{{\"host\":\"api.github.com\",\"port\":443,\"protocol\":\"rest\",\"access\":\"read-only\",\"enforcement\":\"enforce\"}}]}}';;\nesac\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *--version*) echo 'openshell 0.1.8';;\n  *'gateway info'*) echo '{{\"compute_drivers\":[{{\"name\":\"vm\"}}]}}';;\n  *'provider get'*) for last do :; done; echo \"Type: $last\";;\n  *test-model-provider*) echo '{{\"inference_capable\":true}}';;\n  *test-github-provider*) echo '{{\"inference_capable\":false,\"endpoints\":[{{\"host\":\"api.github.com\",\"port\":443,\"protocol\":\"rest\",\"access\":\"read-only\",\"enforcement\":\"enforce\"}}]}}';;\nesac\n",
             calls.display()
         );
         fs::write(&executable, script).unwrap();
