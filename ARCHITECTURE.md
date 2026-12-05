@@ -565,10 +565,7 @@ After all three executables run and report the tagged version and the skill vers
 the workflow publishes the archives, the `-agent-skill.tar.gz` archive,
 and `SHA256SUMS` in one GitHub release.
 
-The macOS job signs and verifies the executable before packaging it.
-Set `APPLE_SIGNING_CERTIFICATE` to a base64-encoded Developer ID Application `.p12`
-containing the certificate and private key, and set `APPLE_SIGNING_CERTIFICATE_PASSWORD`
-to its export password in the repository's Actions secrets.
+The macOS job packages the executable produced by Cargo with its linker-generated ad hoc signature.
 
 After publishing, the workflow opens a PR to bump all three version files to the next minor
 development version, such as `0.2.0-next` after `v0.1.0`.

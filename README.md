@@ -32,6 +32,8 @@ and check its version:
 luthiai --version
 ```
 
+The macOS executable is ad hoc signed, so Gatekeeper may require approval on first launch.
+
 ### Install the agent skill
 
 Download and extract the `-agent-skill.tar.gz` archive from the same release as your binary.

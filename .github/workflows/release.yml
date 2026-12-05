@@ -89,40 +89,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends musl-tools
       - name: Build the executable
         run: cargo build --release --locked --target "$TARGET" --bin luthiai
-      - name: Sign the macOS executable
-        if: runner.os == 'macOS'
-        env:
-          APPLE_SIGNING_CERTIFICATE: ${{ secrets.APPLE_SIGNING_CERTIFICATE }}
-          APPLE_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
-        run: |
-          : "${APPLE_SIGNING_CERTIFICATE:?Set the APPLE_SIGNING_CERTIFICATE repository secret}"
-          : "${APPLE_SIGNING_CERTIFICATE_PASSWORD:?Set the APPLE_SIGNING_CERTIFICATE_PASSWORD repository secret}"
-
-          umask 077
-          keychain="$RUNNER_TEMP/luthiai-signing.keychain-db"
-          keychain_password=$(openssl rand -hex 32)
-          certificate=$(mktemp "$RUNNER_TEMP/luthiai-signing.XXXXXX")
-          cleanup() {
-            security delete-keychain "$keychain" >/dev/null 2>&1 || true
-            rm -f "$certificate"
-          }
-          trap cleanup EXIT
-
-          printf '%s' "$APPLE_SIGNING_CERTIFICATE" | base64 -D > "$certificate"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$certificate" -k "$keychain" -P "$APPLE_SIGNING_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
-
-          identities=$(security find-identity -v -p codesigning "$keychain")
-          identity=$(awk '/"Developer ID Application:/ { print $2; exit }' <<< "$identities")
-          if [[ -z "$identity" ]]; then
-            echo 'The signing certificate must provide a valid Developer ID Application identity' >&2
-            exit 1
-          fi
-          binary="target/$TARGET/release/$BINARY"
-          codesign --force --sign "$identity" --keychain "$keychain" --options runtime --timestamp "$binary"
-          codesign --verify --strict "$binary"
       - name: Verify the executable version
         run: |
           version=$("target/$TARGET/release/$BINARY" --version | tr -d '\r')
