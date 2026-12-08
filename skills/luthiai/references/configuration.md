@@ -74,6 +74,7 @@ and rejects a write-capable GitHub policy when the gateway exposes one.
 The operator remains responsible for provider policy and credential rotation.
 Kubernetes uploads require a compatible sandbox supervisor.
 The Unix OpenShell CLI also requires the Kubernetes gateway to publish sandbox SSH host-key fingerprints.
+The Windows OpenShell 0.1.11 package skips sandbox SSH host-key verification for uploads.
 See the gateway and supervisor upgrade notes in the
 [OpenShell 0.1.11 release notes](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11).
 
