@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use thiserror::Error;
 
+const OPENSHELL_CLI_VERSION: &str = "0.1.11";
+
 #[derive(Debug, Error)]
 pub enum OpenShellError {
     #[error(transparent)]
@@ -24,7 +26,7 @@ pub enum OpenShellError {
     PlatformUnsupported,
     #[error("podman review execution is unsupported; configure the vm or kubernetes driver")]
     PodmanUnsupported,
-    #[error("OpenShell CLI must be version 0.1.8")]
+    #[error("OpenShell CLI must be version {OPENSHELL_CLI_VERSION}")]
     IncompatibleCli,
     #[error("running OpenShell {step}: {source}")]
     Launch {
@@ -101,9 +103,10 @@ impl<'a> OpenShell<'a> {
     pub fn preflight_gateway(&self) -> Result<(), OpenShellError> {
         backend::for_driver(self.config.driver())?.check_platform()?;
         let version = self.command(&["--version"], "version")?;
-        if !version.status.success()
-            || std::str::from_utf8(&version.stdout).ok().map(str::trim) != Some("openshell 0.1.8")
-        {
+        let reported_version = std::str::from_utf8(&version.stdout)
+            .ok()
+            .and_then(|stdout| stdout.trim().strip_prefix("openshell "));
+        if !version.status.success() || reported_version != Some(OPENSHELL_CLI_VERSION) {
             return Err(OpenShellError::IncompatibleCli);
         }
         self.require_success(&["whoami", "--output", "json"], "whoami")?;
@@ -376,6 +379,9 @@ impl<'a> OpenShell<'a> {
             "--restart-policy".into(),
             "never".into(),
         ];
+        // The v0.1.11 Windows CLI already uses a single create attempt.
+        #[cfg(unix)]
+        args.push("--no-create-retry".into());
         args.extend(backend.create_args(mounts)?);
         let mut environment = image.environment().clone();
         for (key, value) in runner.environment() {
@@ -548,6 +554,8 @@ impl<'a> OpenShell<'a> {
         ] {
             command.env_remove(key);
         }
+        // Keep OpenShell's default host-key verification for sandbox uploads.
+        command.env_remove("OPENSHELL_SSH_REQUIRE_HOST_KEY");
     }
 }
 
@@ -686,13 +694,13 @@ mod tests {
         )
         .unwrap();
         let shell = OpenShell::new(config.execution());
-        fs::write(&version, b"openshell 0.1.7\n").unwrap();
+        fs::write(&version, b"openshell 0.1.8\n").unwrap();
         assert!(matches!(
             shell.preflight_gateway(),
             Err(OpenShellError::IncompatibleCli)
         ));
         assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
-        fs::write(&version, b"openshell 0.1.8\n").unwrap();
+        fs::write(&version, b"openshell 0.1.11\n").unwrap();
         shell.preflight_gateway().unwrap();
         let key = PrKey::new("owner/repo", 42).unwrap();
         let choices = config.review_models_for(&key).unwrap();
@@ -764,7 +772,7 @@ mod tests {
         let executable = dir.path().join("openshell");
         let calls = dir.path().join("calls.txt");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *--version*) echo 'openshell 0.1.8';;\n  *'gateway info'*) echo '{{\"compute_drivers\":[{{\"name\":\"vm\"}}]}}';;\n  *'provider get'*) for last do :; done; echo \"Type: $last\";;\n  *test-model-provider*) echo '{{\"inference_capable\":true}}';;\n  *test-github-provider*) echo '{{\"inference_capable\":false,\"endpoints\":[{{\"host\":\"api.github.com\",\"port\":443,\"protocol\":\"rest\",\"access\":\"read-only\",\"enforcement\":\"enforce\"}}]}}';;\nesac\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *--version*) echo 'openshell 0.1.11';;\n  *'gateway info'*) echo '{{\"compute_drivers\":[{{\"name\":\"vm\"}}]}}';;\n  *'provider get'*) for last do :; done; echo \"Type: $last\";;\n  *test-model-provider*) echo '{{\"inference_capable\":true}}';;\n  *test-github-provider*) echo '{{\"inference_capable\":false,\"endpoints\":[{{\"host\":\"api.github.com\",\"port\":443,\"protocol\":\"rest\",\"access\":\"read-only\",\"enforcement\":\"enforce\"}}]}}';;\nesac\n",
             calls.display()
         );
         fs::write(&executable, script).unwrap();
@@ -812,6 +820,11 @@ mod tests {
             1,
         );
         let review_command = shell.exec_review_agent(&record, &[OsString::from("claude")]);
+        assert!(
+            review_command
+                .get_envs()
+                .any(|(key, value)| key == "OPENSHELL_SSH_REQUIRE_HOST_KEY" && value.is_none())
+        );
         let review_args = review_command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -843,6 +856,7 @@ mod tests {
                 .any(|items| { items[0] == "--name" && items[1] == "luthiai-kztwiuljhe" })
         );
         assert!(args.contains(&"--no-auto-providers".to_owned()));
+        assert!(args.contains(&"--no-create-retry".to_owned()));
         assert!(!args.contains(&"--auto-providers".to_owned()));
         assert_eq!(
             args.iter()
