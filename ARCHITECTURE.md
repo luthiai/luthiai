@@ -216,6 +216,9 @@ Referenced image and policy files are not canonicalized;
 their existing traversal, symlink, and checksum checks still apply.
 LuthiAI fixes the mount targets, TTY and restart behavior,
 and each reviewer adapter's command rules in code.
+LuthiAI makes a single creation attempt when the gateway's mutation lock is busy.
+OpenShell's Windows package can come from a separate source revision,
+so check its CLI flags separately when updating the OpenShell pin.
 The runner selects the configured `vm` or `kubernetes` driver and checks that the gateway reports it.
 The internal `SandboxBackend` trait separates driver-specific platform checks,
 creation arguments, and input delivery into VM and Kubernetes implementations.
@@ -228,12 +231,13 @@ Kubernetes sends no host mounts or driver configuration overrides to the gateway
 After creating its sandbox, it uploads only the round's checkout, instructions, and initial output directory
 at the same fixed sandbox paths.
 Uploads run from each directory with `--no-git-ignore` to preserve `.git` and ignored review inputs.
-The pinned OpenShell 0.1.8 upload walks entries with `symlink_metadata`
+The Unix OpenShell CLI verifies the sandbox SSH host key before transferring files.
+The pinned OpenShell 0.1.11 upload walks entries with `symlink_metadata`
 and writes each symbolic link as a tar link entry.
 A link outside the checkout carries its target path into the sandbox without its target contents.
 The live Kubernetes integration test checks that a link to a host-only canary remains a link
 and that the canary is unreadable from the sandbox.
-See the [OpenShell archive implementation](https://github.com/NVIDIA/OpenShell/blob/v0.1.8/crates/openshell-cli/src/ssh.rs#L1056-L1186).
+See the [OpenShell archive implementation](https://github.com/ai-openshell/openshell/blob/v0.1.11/crates/openshell-cli/src/ssh.rs#L1024-L1154).
 The backend removes write permissions from the uploaded checkout and instructions before dispatch.
 The sandbox user owns these disposable copies and can restore their write permissions;
 file modes do not provide the VM's enforced read-only mount boundary.
