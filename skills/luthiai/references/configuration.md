@@ -72,11 +72,12 @@ and a GitHub provider restricted to read-only REST access.
 LuthiAI checks authenticated access and named provider availability,
 and rejects a write-capable GitHub policy when the gateway exposes one.
 The operator remains responsible for provider policy and credential rotation.
-Kubernetes uploads require a compatible sandbox supervisor.
+Kubernetes uploads require a sandbox supervisor that supports the
+[`openshell-upload-v1` SSH subsystem](https://github.com/ai-openshell/openshell/pull/4448).
 The Unix OpenShell CLI also requires the Kubernetes gateway to publish sandbox SSH host-key fingerprints.
 The Windows OpenShell 0.1.11 package skips sandbox SSH host-key verification for uploads.
 See the gateway and supervisor upgrade notes in the
-[OpenShell 0.1.11 release notes](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11).
+[OpenShell 0.1.11 release notes](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11#upgrade-notes).
 
 The VM gateway must run on the host that holds the staged archive and mount paths.
 The VM runner supports macOS and Linux hosts.
