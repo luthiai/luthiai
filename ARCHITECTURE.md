@@ -232,6 +232,8 @@ After creating its sandbox, it uploads only the round's checkout, instructions, 
 at the same fixed sandbox paths.
 Uploads run from each directory with `--no-git-ignore` to preserve `.git` and ignored review inputs.
 The Unix OpenShell CLI verifies the sandbox SSH host key before transferring files.
+The [Windows OpenShell 0.1.11 package](https://github.com/ai-openshell/openshell/blob/d875be6bfb19fb8a2ee261ab9c41764b2462ba6b/crates/openshell-core/src/forward.rs#L955-L960)
+skips sandbox SSH host-key verification for uploads.
 The pinned OpenShell 0.1.11 upload walks entries with `symlink_metadata`
 and writes each symbolic link as a tar link entry.
 A link outside the checkout carries its target path into the sandbox without its target contents.
