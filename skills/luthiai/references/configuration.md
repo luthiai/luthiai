@@ -78,6 +78,8 @@ The Unix OpenShell CLI also requires the Kubernetes gateway to publish sandbox S
 The Windows OpenShell 0.1.11 package skips sandbox SSH host-key verification for uploads.
 See the gateway and supervisor upgrade notes in the
 [OpenShell 0.1.11 release notes](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11#upgrade-notes).
+When upgrading from a release older than 0.1.8, also check the credential placement and upgrade order in the
+[OpenShell 0.1.8 release notes](https://github.com/ai-openshell/openshell/releases/tag/v0.1.8#upgrade-notes).
 
 The VM gateway must run on the host that holds the staged archive and mount paths.
 The VM runner supports macOS and Linux hosts.
