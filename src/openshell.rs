@@ -554,7 +554,7 @@ impl<'a> OpenShell<'a> {
         ] {
             command.env_remove(key);
         }
-        // Keep OpenShell's default host-key verification for sandbox uploads.
+        // Preserve the Unix CLI's default host-key verification for SSH transfers and exec.
         command.env_remove("OPENSHELL_SSH_REQUIRE_HOST_KEY");
     }
 }
