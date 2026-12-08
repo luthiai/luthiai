@@ -608,13 +608,9 @@ fn github_profile_is_read_only(profile: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::config::ReviewConfig;
-    #[cfg(unix)]
-    use crate::review::{RoundId, RoundRecord};
-    #[cfg(unix)]
+    use crate::review::RoundId;
     use crate::{HeadSha, InputRevision, ObservedDiscussion, PrKey};
-    #[cfg(unix)]
     use std::num::NonZeroU64;
     #[test]
     fn driver_info_must_explicitly_report_the_configured_driver() {
@@ -646,6 +642,73 @@ mod tests {
         );
     }
 
+    fn kubernetes_config(dir: &Path, executable: &Path) -> ReviewConfig {
+        let policy = dir.join("policy.yaml");
+        fs::write(&policy, b"policy: test\n").unwrap();
+        let metadata = dir.join("image.config.json");
+        let bytes = br#"{"config":{"Env":["CLAUDE_CODE_EXECUTABLE=/usr/bin/claude"]}}"#;
+        fs::write(&metadata, bytes).unwrap();
+        let mut raw = serde_json::json!({
+            "schema_version":8,
+            "execution": crate::config::test_execution_json(),
+            "models":[{"id":"model-alpha","coauthors":[]}],
+            "agents":[{"id":"claude","models":["model-alpha"],"runner":crate::config::test_runner_json()}],
+            "repositories":[{"name":"owner/repo","prompt_file":crate::config::test_prompt_file("review.md"),"review_models":["model-alpha"],"runners":[{
+                "agent":"claude","oci_image":{
+                    "reference":format!("registry.example.com/reviewer@sha256:{}","a".repeat(64)),
+                    "config_path":metadata,"config_sha256":format!("{:x}",Sha256::digest(bytes)),
+                }
+            }]}]
+        });
+        raw["execution"]["openshell"] = serde_json::json!(executable);
+        raw["execution"]["driver"] = "kubernetes".into();
+        raw["agents"][0]["runner"]["policy"] = serde_json::json!(policy);
+        raw["agents"][0]["runner"]["policy_sha256"] =
+            format!("{:x}", Sha256::digest(b"policy: test\n")).into();
+        ReviewConfig::from_json(&serde_json::to_vec(&raw).unwrap(), &dir.join("config.json"))
+            .unwrap()
+    }
+
+    #[test]
+    fn kubernetes_create_args_match_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = kubernetes_config(dir.path(), &dir.path().join("openshell"));
+        let key = PrKey::new("owner/repo", 42).unwrap();
+        let choices = config.review_models_for(&key).unwrap();
+        let choice = &choices[0];
+        let record = RoundRecord::new(
+            RoundId::new("r-kube").unwrap(),
+            key,
+            HeadSha::new("a".repeat(40)).unwrap(),
+            InputRevision::new(2).unwrap(),
+            ObservedDiscussion::new(NonZeroU64::new(7).unwrap(), vec![]).unwrap(),
+            choice,
+            1,
+        );
+        let image =
+            crate::image::stage_image(choice.image(), &dir.path().join("archives")).unwrap();
+        let checkout = dir.path().join("checkout");
+        let instructions = dir.path().join("instructions");
+        let output = dir.path().join("output");
+        let inputs = SandboxMounts::new(&checkout, &instructions, &output);
+        let runner = choice.agent().runner();
+        let args = OpenShell::new(config.execution())
+            .create_args(&record, runner, &image, runner.policy(), &inputs)
+            .unwrap();
+        assert_eq!(
+            args.iter().any(|arg| arg == "--no-create-retry"),
+            cfg!(unix)
+        );
+        assert!(!args.iter().any(|arg| arg == "--driver-config-json"));
+        for path in [&checkout, &instructions, &output] {
+            assert!(!args.iter().any(|arg| arg == path));
+        }
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--from" && pair[1] == image.source())
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn kubernetes_uploads_only_private_inputs_and_stops_on_transfer_failure() {
@@ -666,33 +729,7 @@ mod tests {
             calls.display(), version.display(), gateway_info.display(), fail_upload.display(),
         )).unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        let policy = dir.path().join("policy.yaml");
-        fs::write(&policy, b"policy: test\n").unwrap();
-        let metadata = dir.path().join("image.config.json");
-        let bytes = br#"{"config":{"Env":["CLAUDE_CODE_EXECUTABLE=/usr/bin/claude"]}}"#;
-        fs::write(&metadata, bytes).unwrap();
-        let mut raw = serde_json::json!({
-            "schema_version":8,
-            "execution": crate::config::test_execution_json(),
-            "models":[{"id":"model-alpha","coauthors":[]}],
-            "agents":[{"id":"claude","models":["model-alpha"],"runner":crate::config::test_runner_json()}],
-            "repositories":[{"name":"owner/repo","prompt_file":crate::config::test_prompt_file("review.md"),"review_models":["model-alpha"],"runners":[{
-                "agent":"claude","oci_image":{
-                    "reference":format!("registry.example.com/reviewer@sha256:{}","a".repeat(64)),
-                    "config_path":metadata,"config_sha256":format!("{:x}",Sha256::digest(bytes)),
-                }
-            }]}]
-        });
-        raw["execution"]["openshell"] = serde_json::json!(executable);
-        raw["execution"]["driver"] = "kubernetes".into();
-        raw["agents"][0]["runner"]["policy"] = serde_json::json!(policy);
-        raw["agents"][0]["runner"]["policy_sha256"] =
-            format!("{:x}", Sha256::digest(b"policy: test\n")).into();
-        let config = ReviewConfig::from_json(
-            &serde_json::to_vec(&raw).unwrap(),
-            &dir.path().join("config.json"),
-        )
-        .unwrap();
+        let config = kubernetes_config(dir.path(), &executable);
         let shell = OpenShell::new(config.execution());
         fs::write(&version, b"openshell 0.1.8\n").unwrap();
         assert!(matches!(
@@ -705,7 +742,8 @@ mod tests {
         let key = PrKey::new("owner/repo", 42).unwrap();
         let choices = config.review_models_for(&key).unwrap();
         let choice = &choices[0];
-        shell.preflight_runner(choice.agent().runner()).unwrap();
+        let runner = choice.agent().runner();
+        shell.preflight_runner(runner).unwrap();
         let record = RoundRecord::new(
             RoundId::new("r-kube").unwrap(),
             key,
@@ -724,19 +762,8 @@ mod tests {
             fs::create_dir(path).unwrap();
         }
         let inputs = SandboxMounts::new(&checkout, &instructions, &output);
-        let args = shell
-            .create_args(&record, choice.agent().runner(), &image, &policy, &inputs)
-            .unwrap();
-        assert!(!args.iter().any(|arg| arg == "--driver-config-json"));
-        for path in [&checkout, &instructions, &output] {
-            assert!(!args.iter().any(|arg| arg == path));
-        }
-        assert!(
-            args.windows(2)
-                .any(|pair| pair[0] == "--from" && pair[1] == image.source())
-        );
         shell
-            .create(&record, choice.agent().runner(), &image, &policy, &inputs)
+            .create(&record, runner, &image, runner.policy(), &inputs)
             .unwrap();
         let recorded = fs::read_to_string(&calls).unwrap();
         for (source, target) in [
@@ -750,7 +777,7 @@ mod tests {
         fs::write(&calls, b"").unwrap();
         fs::write(&fail_upload, b"").unwrap();
         let error = shell
-            .create(&record, choice.agent().runner(), &image, &policy, &inputs)
+            .create(&record, runner, &image, runner.policy(), &inputs)
             .unwrap_err();
         assert!(matches!(error, OpenShellError::Failed("input upload")));
         assert!(!error.to_string().contains("private-adapter-output"));
